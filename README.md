@@ -6,9 +6,11 @@ MSvn 是一款 macOS 图形化 SVN 客户端。可以在 Finder 右键菜单中�
 
 Apple Silicon Mac，macOS 27.2 或更新版本。Finder 集成使用应用内置的扩展，可在 MSvn 的 **设置 → Finder 集成**查看启用引导。
 
-## 构建产物
+## 下载与构建
 
-推送到 `main` 时，[GitHub Actions](https://github.com/stchysh/MSvn/actions) 为本次推送中的各个提交构建独立的 arm64 ZIP 和 SHA-256 校验文件。运行详情页的 **Artifacts** 中包含各提交对应的文件，包名含完整的提交 SHA。这些包使用临时签名，适用于开发验证。
+每次推送到 `main` 后，[GitHub Actions](https://github.com/stchysh/MSvn/actions) 会逐个构建本次推送中的新提交。每个构建成功的提交都会以 `build-<完整提交 SHA>` 标签发布为独立的预发行版，附带 arm64 ZIP 和 SHA-256 校验文件。可在 [GitHub Releases](https://github.com/stchysh/MSvn/releases) 下载。构建包使用临时签名，适用于开发验证。
+
+也可以在 Actions 中手动运行 `main` 分支的工作流，为所选提交构建发布。重新运行会保留已经发布的完整构建包。
 
 使用 Xcode 27.2，在项目目录执行以下命令可在本地生成同样的包。
 
