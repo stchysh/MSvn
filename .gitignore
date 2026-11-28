@@ -60,3 +60,20 @@ fastlane/report.xml
 fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
+
+# MSvn local files
+.DS_Store
+/DerivedData/
+/build/
+/dist/
+/logs/
+/com.apple.DeveloperTools/
+__pycache__/
+*.py[cod]
+*.p12
+*.p8
+*.key
+*.mobileprovision
+*.provisionprofile
+.env
+.env.*

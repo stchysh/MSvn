@@ -1,0 +1,454 @@
+#if os(macOS)
+import AppKit
+import Observation
+import SwiftUI
+
+@Observable final class SVNCommitDraft {
+    let operation: WorkingCopyOperation
+    private let language = MSvnLocalization.language
+    private let prepare: (SVNChangedPath) async -> CheckoutRequest.Failure?
+    private(set) var rows: [SVNChangedPath] = []
+    private(set) var isBusy = false
+    private(set) var error: String?
+    private(set) var hasPreparedChanges = false
+    private var loaded = false
+    var isMergeOpen = false
+    var checked: Set<String> = []
+    var showUnversioned: Bool
+    var message = ""
+
+    init(operation: WorkingCopyOperation, showUnversioned: Bool = true,
+         prepare: @escaping (SVNChangedPath) async -> CheckoutRequest.Failure?) {
+        self.operation = operation
+        self.prepare = prepare
+        self.showUnversioned = showUnversioned
+    }
+
+    var selection: WorkingCopyOperation.Selection? {
+        let log = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        let changes = rows.filter { $0.canSelect && checked.contains($0.id) }
+        guard !isBusy, !log.isEmpty, !log.utf8.contains(0), !changes.isEmpty else { return nil }
+        return .init(message: log, changes: changes)
+    }
+
+    func refresh() async {
+        guard !isBusy, !isMergeOpen else { return }
+        isBusy = true
+        defer { isBusy = false }
+        await load()
+    }
+
+    func prepareChange(_ change: SVNChangedPath) async {
+        guard !isBusy, !isMergeOpen, change.canPrepare else { return }
+        isBusy = true
+        defer { isBusy = false }
+        let failure = await prepare(change)
+        if failure == nil { hasPreparedChanges = true }
+        await load()
+        if let failure { error = failure.displayMessage }
+        if failure == nil && rows.contains(where: { $0.id == change.id && $0.canCommit }) {
+            checked.insert(change.id)
+        }
+    }
+
+    private func load() async {
+        let operation = operation
+        let result = await SVNWorker.run(language: language) { operation.changes() }
+        switch result {
+        case .success(let changes):
+            let eligible = Set(changes.lazy.filter(\.canCommit).map(\.id))
+            let previousStates = Dictionary(rows.map { ($0.id, $0.state) }, uniquingKeysWith: { _, latest in latest })
+            let previousSelection = checked
+            checked = loaded ? Set(changes.lazy.filter {
+                $0.canSelect && previousSelection.contains($0.id) && previousStates[$0.id] == $0.state
+            }.map(\.id)) : eligible
+            rows = changes
+            loaded = true
+            error = nil
+        case .failure(let failure):
+            rows = []
+            error = failure.message
+        }
+    }
+}
+
+struct SVNCommitView: View {
+    @Environment(\.msvnLanguage) private var language
+    @Bindable var draft: SVNCommitDraft
+    let repositoryAddress: URL
+    let recentMessages: () -> [String]
+    let showDiff: (SVNChangedPath) -> Void
+    let finish: @MainActor (WorkingCopyOperation.Selection?) -> Void
+    @FocusState private var editingMessage: Bool
+    @State private var focusedPath: String?
+    @State private var selectedChangelist: String?
+    @State private var filePreview: SVNFilePreview?
+
+    private var changelists: [String] { Set(draft.rows.compactMap(\.changelist)).sorted() }
+
+    private var visibleRows: [SVNChangedPath] {
+        draft.rows.filter {
+            (draft.showUnversioned || $0.state != MSvnPathUnversioned)
+                && (selectedChangelist == nil || $0.changelist == selectedChangelist)
+        }
+    }
+
+    private var selectedNewPaths: Bool {
+        draft.rows.contains { $0.state == MSvnPathUnversioned && draft.checked.contains($0.id) }
+    }
+
+    private var selectedMissingPaths: [SVNChangedPath] {
+        draft.rows.filter { $0.state == MSvnPathMissing && draft.checked.contains($0.id) }
+    }
+
+    var body: some View {
+        let messages = recentMessages()
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(draft.operation.folder.path(percentEncoded: false))
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(repositoryAddress.absoluteString)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help(repositoryAddress.absoluteString)
+            }
+            .textSelection(.enabled)
+
+            HStack {
+                Text("Commit Message").font(.headline)
+                Spacer()
+                Menu("Recent Commit Messages") {
+                    ForEach(messages, id: \.self) { message in
+                        Button {
+                            draft.message = message
+                            editingMessage = true
+                        } label: {
+                            Text(message.prefix(100).replacingOccurrences(of: "\n", with: " "))
+                        }
+                    }
+                }
+                .fixedSize()
+                .disabled(messages.isEmpty)
+            }
+            TextEditor(text: $draft.message)
+                .font(.body)
+                .focused($editingMessage)
+                .accessibilityLabel("Commit Message")
+                .frame(height: 88)
+                .padding(4)
+                .background(.quaternary, in: .rect(cornerRadius: 6))
+
+            HStack(spacing: 12) {
+                Text("Select").foregroundStyle(.secondary)
+                Group {
+                    Button("Select All") { check(visibleRows.filter(\.canSelect)) }
+                    Button("Deselect All") { draft.checked.removeAll() }
+                    Button("New Files and Folders") { check(visibleRows.filter { $0.state == MSvnPathUnversioned }) }
+                        .disabled(!draft.showUnversioned)
+                    Button("Versioned") {
+                        check(visibleRows.filter { $0.canSelect && $0.state != MSvnPathUnversioned })
+                    }
+                    Button("Modified") { check(visibleRows.filter { $0.state == MSvnPathModified }) }
+                }
+                .buttonStyle(.borderless)
+                Spacer(minLength: 12)
+                if !changelists.isEmpty {
+                    Picker("Changelist", selection: $selectedChangelist) {
+                        Text("All").tag(String?.none)
+                        ForEach(changelists, id: \.self) { list in Text(list).tag(Optional(list)) }
+                    }
+                    .fixedSize()
+                    .onChange(of: selectedChangelist) { _, _ in check(visibleRows.filter(\.canCommit)) }
+                }
+                Button("Refresh") { Task { await draft.refresh() } }
+                    .help("F5")
+            }
+            .disabled(draft.isBusy)
+
+            Table(visibleRows, selection: $focusedPath) {
+                TableColumn("Include") { row in
+                    Toggle("", isOn: Binding(
+                        get: { draft.checked.contains(row.id) },
+                        set: { if $0 { draft.checked.insert(row.id) } else { draft.checked.remove(row.id) } }
+                    ))
+                    .labelsHidden()
+                    .accessibilityLabel(row.relative(to: draft.operation.folder))
+                    .disabled(!row.canSelect || draft.isBusy)
+                }
+                .width(48)
+                TableColumn("Path") { row in
+                    Text(row.relative(to: draft.operation.folder))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .help(row.path)
+                        .onTapGesture(count: 2) {
+                            openPreview(for: [row.id])
+                        }
+                }
+                TableColumn("Status") { row in
+                    Text(row.label(in: language))
+                        .foregroundStyle(row.state == MSvnPathConflicted ? Color.red : Color.primary)
+                }
+                .width(min: 105, ideal: 125, max: 170)
+                TableColumn("Operation") { row in
+                    if row.canPrepare {
+                        if row.state == MSvnPathUnversioned {
+                            Text(row.isDirectory ? "Select to Add Directory" : "Select to Add")
+                                .foregroundStyle(.secondary)
+                                .help(row.isDirectory ? "Directories and their children can be selected separately." : "Commit will add the file and any required parent directories.")
+                                .contextMenu {
+                                    Button(row.isDirectory ? "Add This Directory Now" : "Add File Now") {
+                                        Task { await draft.prepareChange(row) }
+                                    }
+                                    .disabled(draft.isBusy)
+                                }
+                        } else {
+                            Button("Mark for Deletion") { Task { await draft.prepareChange(row) } }
+                                .disabled(draft.isBusy)
+                                .help(row.isDirectory ? "Selecting this item marks the entire directory for deletion when you commit." : "Selecting this item marks it for deletion when you commit.")
+                        }
+                    } else if row.state == MSvnPathConflicted {
+                        if row.isDirectory {
+                            Text("Refresh After Resolving").foregroundStyle(.secondary)
+                        } else {
+                            Button("Merge Conflict") { showDiff(row) }
+                                .disabled(draft.isBusy)
+                        }
+                    } else if row.canCommit {
+                        Button("View Diff") { showDiff(row) }
+                            .disabled(draft.isBusy)
+                    }
+                }
+                .width(115)
+            }
+            .contextMenu(forSelectionType: String.self) { paths in
+                if let file = contentPreview(from: paths) {
+                    Button("View File Contents") { filePreview = file }
+                }
+                if let row = previewRow(from: paths) {
+                    Button(row.state == MSvnPathConflicted ? "Merge Conflict" : "View Diff") { showDiff(row) }
+                }
+            } primaryAction: { paths in
+                openPreview(for: paths)
+            }
+            .overlay {
+                if visibleRows.isEmpty {
+                    if draft.isBusy {
+                        ProgressView("Reading status…")
+                    } else if draft.error == nil {
+                        Text("No Changes to Commit").foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if let error = draft.error {
+                Text(error).foregroundStyle(.red).textSelection(.enabled)
+            }
+            if draft.hasPreparedChanges {
+                Text("Additions and deletions are scheduled locally and will remain if you cancel.")
+                    .foregroundStyle(.secondary)
+            }
+            if selectedNewPaths {
+                Text("Committing adds the selected items and any required parent directories.")
+                    .foregroundStyle(.secondary)
+            }
+            if !selectedMissingPaths.isEmpty {
+                Text(selectedMissingPaths.contains(where: \.isDirectory)
+                    ? "Committing marks selected missing items as deleted. Selecting a missing directory commits its entire deletion."
+                    : "Committing marks the selected missing files as deleted.")
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Toggle("Show unversioned items", isOn: $draft.showUnversioned)
+                    .disabled(draft.isBusy)
+                    .onChange(of: draft.showUnversioned) {
+                        if !draft.showUnversioned {
+                            draft.checked.subtract(draft.rows.lazy.filter { $0.state == MSvnPathUnversioned }.map(\.id))
+                        }
+                    }
+                Text("Selected \(draft.checked.count) of \(visibleRows.count)")
+                    .foregroundStyle(.secondary)
+                if draft.isBusy && !draft.rows.isEmpty { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel") { finish(nil) }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(draft.isBusy)
+                Button("Commit") {
+                    if let selection = draft.selection { finish(selection) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(draft.selection == nil)
+            }
+        }
+        .padding(18)
+        .frame(minWidth: 650, minHeight: 455)
+        .disabled(draft.isMergeOpen)
+        .task {
+            editingMessage = true
+            await draft.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .svnWorkingCopyChanged)) { change in
+            guard let root = change.object as? URL, FinderCheckoutAccess.contains(draft.operation.folder, in: root) else { return }
+            Task { await draft.refresh() }
+        }
+        .onChange(of: changelists) { _, current in
+            if let selectedChangelist, !current.contains(selectedChangelist) { self.selectedChangelist = nil }
+        }
+        .svnFilePreview($filePreview)
+    }
+
+    private func check(_ rows: [SVNChangedPath]) {
+        draft.checked = Set(rows.map(\.id))
+    }
+
+    private func previewRow(from paths: Set<String>) -> SVNChangedPath? {
+        guard !draft.isBusy, paths.count == 1, let path = paths.first else { return nil }
+        return visibleRows.first { $0.id == path && $0.canPreview && (!$0.isDirectory || $0.canCommit) }
+    }
+
+    private func contentPreview(from paths: Set<String>) -> SVNFilePreview? {
+        guard !draft.isBusy, !draft.isMergeOpen, paths.count == 1, let path = paths.first,
+              let row = visibleRows.first(where: { $0.id == path }) else { return nil }
+        return SVNFilePreview(change: row, in: draft.operation.folder)
+    }
+
+    private func openPreview(for paths: Set<String>) {
+        if let row = previewRow(from: paths) { showDiff(row) }
+        else if let file = contentPreview(from: paths) { filePreview = file }
+    }
+}
+
+struct SVNDiffView: View {
+    @Environment(\.msvnLanguage) private var language
+
+    let operation: WorkingCopyOperation
+    let change: SVNChangedPath
+    let title: String
+    let close: () -> Void
+    @State private var result: Result<WorkingCopyOperation.Diff, CheckoutRequest.Failure>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.headline)
+            Text(change.relative(to: operation.folder)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                switch result {
+                case .success(let diff):
+                    ScrollView([.horizontal, .vertical]) {
+                        Text(diff.text.isEmpty ? language.text("No Diff to Display") : diff.text)
+                            .font(.system(.body, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                    if diff.truncated { Text("Diff preview shows the first 512 KB.").foregroundStyle(.secondary) }
+                case .failure(let error):
+                    Text(error.message).foregroundStyle(.red).textSelection(.enabled)
+                case nil:
+                    ProgressView("Reading diff…")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            HStack {
+                Spacer()
+                Button("Close", action: close).keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(18)
+        .frame(minWidth: 570, minHeight: 340)
+        .task {
+            result = await SVNWorker.run(language: language) { operation.diff(change) }
+        }
+    }
+}
+
+@Observable final class SVNProgress {
+    struct Row: Identifiable {
+        let id: Int
+        let change: SVNChangedPath
+    }
+
+    let folder: URL
+    let root: URL
+    var summary: String
+    var detail = ""
+    var icon: String?
+    var rows: [Row] = []
+    var dismiss: (() -> Void)?
+
+    init(folder: URL, root: URL, summary: String) {
+        self.folder = folder
+        self.root = root
+        self.summary = summary
+    }
+
+    func append(_ change: SVNChangedPath) {
+        rows.append(Row(id: rows.count, change: change))
+    }
+}
+
+struct SVNProgressView: View {
+    @Environment(\.msvnLanguage) private var language
+    let model: SVNProgress
+    @State private var selectedRow: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                if let icon = model.icon {
+                    Image(systemName: icon)
+                        .font(.title2)
+                        .foregroundStyle(icon == "checkmark.circle.fill" ? Color.green :
+                            icon == "xmark.circle.fill" ? Color.red : Color.orange)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.summary).font(.headline)
+                    Text(model.folder.path(percentEncoded: false))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .foregroundStyle(.secondary)
+                }
+                .textSelection(.enabled)
+                Spacer()
+            }
+            Table(model.rows, selection: $selectedRow) {
+                TableColumn("Operation") { row in Text(row.change.label(in: language)) }
+                    .width(min: 80, ideal: 110, max: 160)
+                TableColumn("Path") { row in
+                    Text(row.change.relative(to: model.folder))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(row.change.path)
+                }
+            }
+            .svnPreviewFiles(Int.self) { id in
+                guard model.dismiss != nil, let row = model.rows.first(where: { $0.id == id }) else { return nil }
+                return SVNFilePreview(change: row.change, in: model.root)
+            }
+            if !model.detail.isEmpty {
+                ScrollView {
+                    Text(model.detail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+                .frame(maxHeight: 68)
+            }
+            HStack {
+                Text("\(model.rows.count) operation entries").foregroundStyle(.secondary)
+                Spacer()
+                Button("Done") { model.dismiss?() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.dismiss == nil)
+            }
+        }
+        .padding(18)
+        .frame(minWidth: 540, minHeight: 310)
+    }
+}
+#endif

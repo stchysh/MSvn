@@ -1,0 +1,66 @@
+name: Build macOS packages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: ${{ github.ref == 'refs/heads/main' && !github.event.deleted }}
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: brew install subversion apr
+
+      - name: Package each commit
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          commits="$RUNNER_TEMP/commits.txt"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            printf '%s\n' "$GITHUB_SHA" > "$commits"
+          elif [[ "$BEFORE_SHA" =~ ^0+$ ]]; then
+            git rev-list --reverse --topo-order "$GITHUB_SHA" > "$commits"
+          else
+            git rev-list --reverse --topo-order "$BEFORE_SHA..$GITHUB_SHA" > "$commits"
+          fi
+
+          dist="$RUNNER_TEMP/dist"
+          mkdir -p "$dist"
+          cp scripts/package-macos.sh "$RUNNER_TEMP/package-macos.sh"
+          failed=0
+          while IFS= read -r sha; do
+            printf '::group::Package %s\n' "$sha"
+            if git checkout --detach "$sha" && bash "$RUNNER_TEMP/package-macos.sh" "$dist"; then
+              printf 'Packaged %s\n' "$sha"
+            else
+              printf '::error::Packaging failed for %s\n' "$sha"
+              failed=1
+            fi
+            printf '::endgroup::\n'
+          done < "$commits"
+          exit "$failed"
+
+      - name: Upload packages and checksums
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: MSvn-macOS-arm64-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dist/
+          compression-level: 0
+          if-no-files-found: ignore

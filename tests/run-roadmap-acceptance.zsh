@@ -1,0 +1,196 @@
+#!/bin/zsh
+set -euo pipefail
+
+cd -- "${0:A:h:h}"
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+fixture=$(mktemp -d "${TMPDIR:-/tmp}/msvn-roadmap.XXXXXX")
+build="${1:-$fixture/build}"
+app="$fixture/RoadmapAcceptance.app"
+sandboxApp="$fixture/RoadmapSandboxMenus.app"
+config="$fixture/config"
+testIdentifier="org.msvn.fixture.RoadmapAcceptance.${fixture:t}"
+languageDomain="$testIdentifier.InterfaceLanguage"
+mkdir -p "$config" "$fixture/seed/trunk" "$fixture/seed/branches" "$fixture/seed/tags"
+printf 'first\nkeep\n' > "$fixture/seed/trunk/one.txt"
+printf 'other\n' > "$fixture/seed/trunk/other.txt"
+printf 'original\nkeep\n' > "$fixture/seed/trunk/old.txt"
+printf 'removed later\n' > "$fixture/seed/trunk/delete.txt"
+printf 'removable\n' > "$fixture/seed/trunk/clean.txt"
+printf '\000\001\\SVN\377' > "$fixture/seed/trunk/binary.dat"
+svnadmin create "$fixture/repo"
+localURL="file://${fixture// /%20}/repo"
+svn --config-dir "$config" -q import "$fixture/seed" "$localURL" -m seed
+printf 'second\nkeep\n' > "$fixture/second"
+printf 'second\nfinal\n' > "$fixture/third"
+printf 'remote other\n' > "$fixture/remote"
+printf 'feature\nkeep\n' > "$fixture/feature"
+svnmucc --config-dir "$config" -m feature cp 1 "$localURL/trunk" "$localURL/branches/feature" > /dev/null
+svnmucc --config-dir "$config" -m change put "$fixture/second" "$localURL/trunk/old.txt" > /dev/null
+svnmucc --config-dir "$config" -m rename mv "$localURL/trunk/old.txt" "$localURL/trunk/renamed.txt" > /dev/null
+svnmucc --config-dir "$config" -m remote put "$fixture/third" "$localURL/trunk/renamed.txt" put "$fixture/remote" "$localURL/trunk/other.txt" > /dev/null
+svnmucc --config-dir "$config" -m merge-me put "$fixture/feature" "$localURL/branches/feature/one.txt" > /dev/null
+svnmucc --config-dir "$config" -m leave-out put "$fixture/feature" "$localURL/branches/feature/later.txt" > /dev/null
+svn --config-dir "$config" -q checkout -r3 "$localURL/trunk" "$fixture/local 状态"
+svn --config-dir "$config" -q checkout "$localURL/trunk" "$fixture/peer"
+svn --config-dir "$config" -q checkout "$localURL/trunk" "$fixture/patch"
+svn --config-dir "$config" -q checkout "$localURL/trunk" "$fixture/conflict"
+mkdir "$fixture/plain"
+printf 'local other\n' > "$fixture/local 状态/other.txt"
+printf 'local edit\n' > "$fixture/local 状态/one.txt"
+printf 'keep new\n' > "$fixture/local 状态/added.txt"
+printf 'untracked\n' > "$fixture/local 状态/untracked.txt"
+printf 'ignored\n' > "$fixture/local 状态/ignored.tmp"
+svn --config-dir "$config" -q propset svn:ignore '*.tmp' "$fixture/local 状态"
+svn --config-dir "$config" -q add "$fixture/local 状态/added.txt"
+svn --config-dir "$config" -q delete "$fixture/local 状态/delete.txt"
+rm "$fixture/local 状态/clean.txt"
+
+paginationURL="file://${fixture// /%20}/pagination-repo"
+svnadmin create "$fixture/pagination-repo"
+svnmucc --config-dir "$config" -m 'Pagination fixture' \
+    mkdir "$paginationURL/trunk" mkdir "$paginationURL/other" \
+    put "$fixture/second" "$paginationURL/trunk/history.txt" > /dev/null
+for (( entry = 2; entry <= 125; entry++ )); do
+    if (( entry % 20 == 0 )); then
+        svnmucc --config-dir "$config" -m 'Unrelated change' \
+            propset fixture-entry "$entry" "$paginationURL/other" > /dev/null
+    fi
+    svnmucc --config-dir "$config" -m "Log entry $entry" \
+        propset fixture-entry "$entry" "$paginationURL/trunk/history.txt" > /dev/null
+done
+svn --config-dir "$config" -q checkout "$paginationURL/trunk" "$fixture/pagination-copy"
+
+addURL="file://${fixture// /%20}/add-repo"
+addCopy="$fixture/add-copy"
+printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAN0lEQVR4nO3OQQ0AMAgEMIShCcUTMxccjyYV0Op5p1R8ICQkJJQeCAkJCaUHQkJCQumBkJDQsg9suSSILk8aawAAAABJRU5ErkJggg==' | /usr/bin/base64 -D > "$fixture/preview.png"
+svnadmin create "$fixture/add-repo"
+svnmucc --config-dir "$config" -m 'Add fixture' \
+    mkdir "$addURL/main" mkdir "$addURL/main/docs" \
+    put "$fixture/second" "$addURL/main/tracked.txt" \
+    put "$fixture/preview.png" "$addURL/main/preview.png" \
+    propset svn:ignore direct-only "$addURL/main/docs" \
+    propset svn:global-ignores $'*.msvn-cache\ncache-dir' "$addURL/main" \
+    propset svn:auto-props '*.msvn-text = svn:eol-style=native' "$addURL/main" > /dev/null
+svn --config-dir "$config" -q checkout "$addURL/main" "$addCopy"
+mkdir -p "$addCopy/docs/direct-only" "$addCopy/docs/新目录/子目录/cache-dir" "$addCopy/projs/gameProj"
+printf 'selected\n' > "$addCopy/docs/新目录/子目录/选择 @.msvn-text"
+printf 'unselected\n' > "$addCopy/docs/新目录/子目录/sibling.txt"
+printf 'local ignore only applies one level\n' > "$addCopy/docs/新目录/子目录/direct-only"
+touch "$addCopy/docs/新目录/子目录/.DS_Store" "$addCopy/docs/新目录/ignored.msvn-cache"
+touch "$addCopy/docs/新目录/子目录/cache-dir/nested.txt" "$addCopy/docs/direct-only/nested.txt"
+svn --config-dir "$config" -q checkout "$addURL/main/docs" "$addCopy/docs/新目录/another-copy"
+ln -s "$fixture/plain" "$addCopy/docs/新目录/link"
+printf 'added only\n' > "$addCopy/projs/gameProj/select.msvn-text"
+printf 'leave untracked\n' > "$addCopy/projs/gameProj/leave.txt"
+touch "$addCopy/a-first.txt" "$addCopy/z-stale.txt"
+
+maintenanceURL="file://${fixture// /%20}/maintenance-repo"
+maintenance="$fixture/maintenance"
+svnadmin create "$fixture/maintenance-repo"
+printf 'original baseline\n' > "$fixture/maintenance-old"
+printf 'updated baseline\n' > "$fixture/maintenance-new"
+svnmucc --config-dir "$config" -m 'Maintenance fixture' \
+    mkdir "$maintenanceURL/main" mkdir "$maintenanceURL/lib" mkdir "$maintenanceURL/leaf" \
+    put "$fixture/maintenance-old" "$maintenanceURL/main/tracked.txt" \
+    propset svn:ignore '*.tmp' "$maintenanceURL/main" \
+    propset svn:externals '^/lib container/library' "$maintenanceURL/main" \
+    propset svn:externals '^/leaf nested' "$maintenanceURL/lib" > /dev/null
+svn --config-dir "$config" -q checkout "$maintenanceURL/main" "$maintenance"
+svnmucc --config-dir "$config" -m 'Update maintenance baseline' \
+    put "$fixture/maintenance-new" "$maintenanceURL/main/tracked.txt" > /dev/null
+svn --config-dir "$config" -q update "$maintenance"
+mkdir "$maintenance/protected-copy" "$maintenance/untracked-directory"
+svn --config-dir "$config" -q checkout "$maintenanceURL/leaf" "$maintenance/protected-copy/nested-copy"
+printf 'keep local\n' > "$maintenance/keep.txt"
+printf 'throwaway ignored file\n' > "$maintenance/fixture-ignored.tmp"
+printf 'throwaway untracked file\n' > "$maintenance/fixture-untracked.txt"
+printf 'changed after preview\n' > "$maintenance/stale.txt"
+printf 'directory contents\n' > "$maintenance/untracked-directory/child.txt"
+
+cat > "$fixture/repo/conf/svnserve.conf" <<'CONF'
+[general]
+anon-access = none
+auth-access = write
+password-db = passwd
+realm = MSvn roadmap temporary fixture
+CONF
+cat > "$fixture/repo/conf/passwd" <<'CONF'
+[users]
+acceptance-a = temporary-a
+acceptance-b = temporary-b
+CONF
+
+if [[ $# == 0 ]]; then
+    xcodebuild -quiet -project MSvn.xcodeproj -scheme MSvn -configuration Debug -destination 'platform=macOS,arch=arm64'         -derivedDataPath "$build" 'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -disable-sandbox' build > "$fixture/build.log" 2>&1
+fi
+product="$build/Build/Products/Debug/MSvn.app"
+finderRuntime="$product/Contents/PlugIns/MSvnFinder.appex/Contents/Frameworks/Subversion/libsvn_client-1.0.dylib"
+if [[ ! -f "$finderRuntime" ]]; then
+    printf 'Finder extension is missing its own Subversion runtime: %s\n' "$finderRuntime" >&2
+    exit 1
+fi
+object=$(find "$build/Build/Intermediates.noindex/MSvn.build" -name SVNCheckout.o -print -quit)
+mkdir -p "$app/Contents/MacOS"
+cp -R "$product/Contents/Frameworks" "$app/Contents/"
+cp -R "$product/Contents/Resources" "$app/Contents/"
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>RoadmapAcceptance</string>
+<key>CFBundleIdentifier</key><string>$testIdentifier</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>MSvnLanguagePreferenceDomain</key><string>$languageDomain</string>
+</dict></plist>
+PLIST
+sources=(MSvn/*.swift)
+sources=(${sources:#MSvn/MyApp.swift})
+xcrun swiftc -default-isolation MainActor -Xfrontend -disable-sandbox -module-cache-path "$fixture/modules"     -import-objc-header MSvn/SVNCheckout.h tests/RoadmapAcceptance.swift FinderCheckoutShared/*.swift MSvnFinder/*.swift     "${sources[@]}" "$object" -framework CoreFoundation -o "$app/Contents/MacOS/RoadmapAcceptance"
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$product"
+
+port=$(/usr/bin/python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+svnserve --foreground --daemon --listen-host 127.0.0.1 --listen-port "$port" -r "$fixture/repo" > "$fixture/server.log" 2>&1 &
+server=$!
+register=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+trap 'kill "$server" 2>/dev/null || true; "$register" -u "$app"; if [[ -d "$sandboxApp" ]]; then "$register" -u "$sandboxApp"; fi; printf "Evidence %s\n" "$fixture"' EXIT
+remoteURL="svn://127.0.0.1:$port"
+for account in a b; do
+    svn --config-dir "$config" --non-interactive --no-auth-cache -q checkout         --username "acceptance-$account" --password "temporary-$account" "$remoteURL/trunk" "$fixture/lock-$account"
+done
+svn --config-dir "$config" --non-interactive --no-auth-cache -q checkout \
+    --username acceptance-a --password temporary-a "$remoteURL/branches/feature" "$fixture/commit-address"
+printf 'local commit-address edit\n' > "$fixture/commit-address/one.txt"
+open -W -a "$app" --stdout "$fixture/acceptance.log" --stderr "$fixture/acceptance.err" --args "$fixture" "$localURL" "$remoteURL"
+cat "$fixture/acceptance.log" "$fixture/acceptance.err"
+rg -q 'ROADMAP SMOKE PASSED' "$fixture/acceptance.log"
+if rg -q 'assertion failed|Precondition failed' "$fixture/acceptance.err"; then exit 1; fi
+
+open -W -a "$app" --stdout "$fixture/settings-restart.log" --stderr "$fixture/settings-restart.err" --args --settings-restart
+cat "$fixture/settings-restart.log" "$fixture/settings-restart.err"
+rg -q 'P1 SETTINGS RESTART PASSED' "$fixture/settings-restart.log"
+
+cp -R "$app" "$sandboxApp"
+mkdir -p "$sandboxApp/Contents/Resources"
+cp -R "$maintenance" "$sandboxApp/Contents/Resources/recycle-fixture"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $testIdentifier.SandboxMenus" "$sandboxApp/Contents/Info.plist"
+cat > "$fixture/sandbox.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>com.apple.security.app-sandbox</key><true/>
+<key>com.apple.security.temporary-exception.shared-preference.read-only</key>
+<array><string>$languageDomain</string></array>
+</dict></plist>
+PLIST
+codesign --force --sign - --entitlements "$fixture/sandbox.plist" "$sandboxApp"
+open -W -a "$sandboxApp" --stdout "$fixture/sandbox-menus.log" --stderr "$fixture/sandbox-menus.err" --args --sandbox-menus "$fixture/peer"
+cat "$fixture/sandbox-menus.log" "$fixture/sandbox-menus.err"
+trashedFixture=$(sed -n 's/^SANDBOX TRASH FIXTURE //p' "$fixture/sandbox-menus.log")
+if [[ "$trashedFixture" == "$HOME"/.Trash/msvn-sandbox-trash-*.txt && -f "$trashedFixture" && ! -L "$trashedFixture" ]]; then
+    if [[ "$(cat "$trashedFixture")" == 'MSvn sandbox Trash fixture' ]]; then
+        mv -- "$trashedFixture" "$fixture/sandbox-trash-restored.txt"
+    fi
+fi
+rg -q 'SANDBOX MENUS PASSED' "$fixture/sandbox-menus.log"
+rg -q 'SANDBOX TRASH PASSED' "$fixture/sandbox-menus.log"
+rg -q 'SANDBOX ADD PASSED' "$fixture/sandbox-menus.log"
