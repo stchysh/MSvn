@@ -5,12 +5,17 @@ set -euo pipefail
 cd "${1:?Pass the directory containing the macOS packages}"
 
 already_published() {
-    local tag=$1 commit=$2 archive=$3
+    local tag=$1 commit=$2
+    local archive="MSvn-macOS-arm64-${commit:0:7}.zip"
+    local legacy_archive="MSvn-macOS-arm64-$commit.zip"
     local url tag_commit
     url=$(gh release view "$tag" --json isDraft,assets,url --jq "
+        def has_package(\$names; \$archive):
+            (\$names | index(\$archive)) != null and
+            (\$names | index(\$archive + \".sha256\")) != null;
         select(.isDraft == false)
         | [.assets[] | select(.state == \"uploaded\") | .name] as \$names
-        | select((\$names | index(\"$archive\")) != null and (\$names | index(\"$archive.sha256\")) != null)
+        | select(has_package(\$names; \"$archive\") or has_package(\$names; \"$legacy_archive\"))
         | .url" 2>/dev/null) || return 1
     [[ -n "$url" ]] || return 1
     tag_commit=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha') || return 1
@@ -18,9 +23,11 @@ already_published() {
     printf 'Already published %s\n' "$url"
 }
 
-publish_package() {
-    local archive=$1 commit=$2 tag="build-$2"
+publish_package() (
+    local path=$1 commit=$2 tag="build-$2"
+    local archive=${path##*/}
     local checksum tag_commit
+    cd "${path%/*}" || return 1
     checksum=$(shasum -a 256 "$archive") || return 1
     if [[ "$checksum" != "$(cat "$archive.sha256")" ]]; then
         printf 'Checksum verification failed for %s\n' "$archive" >&2
@@ -33,7 +40,7 @@ publish_package() {
         printf 'Tag %s points to %s, expected %s\n' "$tag" "$tag_commit" "$commit" >&2
         return 1
     fi
-    if [[ -n "$tag_commit" ]] && already_published "$tag" "$commit" "$archive"; then
+    if [[ -n "$tag_commit" ]] && already_published "$tag" "$commit"; then
         return 0
     fi
 
@@ -51,22 +58,30 @@ NOTES
     fi
 
     # Another run may have published this commit while this run was preparing it.
-    already_published "$tag" "$commit" "$archive"
-}
+    already_published "$tag" "$commit"
+)
 
 shopt -s nullglob
-archives=(MSvn-macOS-arm64-*.zip)
+archives=(*/MSvn-macOS-arm64-*.zip ./MSvn-macOS-arm64-*.zip)
 if ((${#archives[@]} == 0)); then
     printf 'No macOS ZIP packages were found\n' >&2
     exit 1
 fi
 
 failed=0
-for archive in "${archives[@]}"; do
-    commit=${archive#MSvn-macOS-arm64-}
-    commit=${commit%.zip}
-    if [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]] || ! publish_package "$archive" "$commit"; then
-        printf 'Could not publish %s\n' "$archive" >&2
+for path in "${archives[@]}"; do
+    archive=${path##*/}
+    commit=${path%/*}
+    if [[ "$commit" == . ]]; then
+        commit=${archive#MSvn-macOS-arm64-}
+        commit=${commit%.zip}
+        expected_archive="MSvn-macOS-arm64-$commit.zip"
+    else
+        expected_archive="MSvn-macOS-arm64-${commit:0:7}.zip"
+    fi
+    if [[ ! "$commit" =~ ^[0-9a-f]{40}$ || "$archive" != "$expected_archive" ]] ||
+        ! publish_package "$path" "$commit"; then
+        printf 'Could not publish %s\n' "$path" >&2
         failed=1
     fi
 done

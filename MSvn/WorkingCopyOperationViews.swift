@@ -12,10 +12,12 @@ import SwiftUI
     private(set) var error: String?
     private(set) var hasPreparedChanges = false
     private var loaded = false
+    private var preparedStates: [String: MSvnPathState]?
     var isMergeOpen = false
     var checked: Set<String> = []
     var showUnversioned: Bool
     var message = ""
+    var updateNotice: String?
 
     init(operation: WorkingCopyOperation, showUnversioned: Bool = true,
          prepare: @escaping (SVNChangedPath) async -> CheckoutRequest.Failure?) {
@@ -40,6 +42,14 @@ import SwiftUI
         await load()
     }
 
+    func rememberPreparedSelection(_ selection: WorkingCopyOperation.Selection) {
+        if rows.contains(where: { checked.contains($0.id) && $0.canPrepare }) { hasPreparedChanges = true }
+        // The next refresh can now match selected additions/deletions in their scheduled state.
+        preparedStates = Dictionary(selection.changes.map { ($0.id, $0.state) }, uniquingKeysWith: { _, latest in latest })
+        rows = []
+        checked = Set(selection.changes.map(\.id))
+    }
+
     func prepareChange(_ change: SVNChangedPath) async {
         guard !isBusy, !isMergeOpen, change.canPrepare else { return }
         isBusy = true
@@ -59,12 +69,13 @@ import SwiftUI
         switch result {
         case .success(let changes):
             let eligible = Set(changes.lazy.filter(\.canCommit).map(\.id))
-            let previousStates = Dictionary(rows.map { ($0.id, $0.state) }, uniquingKeysWith: { _, latest in latest })
+            let previousStates = preparedStates ?? Dictionary(rows.map { ($0.id, $0.state) }, uniquingKeysWith: { _, latest in latest })
             let previousSelection = checked
             checked = loaded ? Set(changes.lazy.filter {
                 $0.canSelect && previousSelection.contains($0.id) && previousStates[$0.id] == $0.state
             }.map(\.id)) : eligible
             rows = changes
+            preparedStates = nil
             loaded = true
             error = nil
         case .failure(let failure):
@@ -220,7 +231,7 @@ struct SVNCommitView: View {
                             Button("Merge Conflict") { showDiff(row) }
                                 .disabled(draft.isBusy)
                         }
-                    } else if row.canCommit {
+                    } else if row.canOpenMergePreview {
                         Button("View Diff") { showDiff(row) }
                             .disabled(draft.isBusy)
                     }
@@ -247,6 +258,9 @@ struct SVNCommitView: View {
                 }
             }
 
+            if let notice = draft.updateNotice {
+                Text(notice).foregroundStyle(.secondary).textSelection(.enabled)
+            }
             if let error = draft.error {
                 Text(error).foregroundStyle(.red).textSelection(.enabled)
             }
@@ -309,7 +323,7 @@ struct SVNCommitView: View {
 
     private func previewRow(from paths: Set<String>) -> SVNChangedPath? {
         guard !draft.isBusy, paths.count == 1, let path = paths.first else { return nil }
-        return visibleRows.first { $0.id == path && $0.canPreview && (!$0.isDirectory || $0.canCommit) }
+        return visibleRows.first { $0.id == path && $0.canOpenMergePreview }
     }
 
     private func contentPreview(from paths: Set<String>) -> SVNFilePreview? {
@@ -366,6 +380,46 @@ struct SVNDiffView: View {
     }
 }
 
+struct SVNCommitUpdateView: View {
+    enum Choice { case cancel, review, update }
+    let folder: URL
+    let detail: String?
+    let finish: @MainActor (Choice) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let detail {
+                Label("Update Before Committing?", systemImage: "exclamationmark.triangle")
+                    .font(.headline)
+                Text("A pending item is out of date. Update this folder, then review your changes in the commit window.")
+                ScrollView {
+                    Text(detail).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Checking for out-of-date items…")
+                }
+            }
+            if detail != folder.path {
+                Text(folder.path(percentEncoded: false))
+                    .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
+            HStack {
+                Button("Cancel") { finish(.cancel) }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Open Commit Window") { finish(.review) }
+                if detail != nil {
+                    Button("Update and Review Changes") { finish(.update) }.keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(18)
+        .frame(minWidth: 460, minHeight: detail == nil ? 130 : 205)
+    }
+}
+
 @Observable final class SVNProgress {
     struct Row: Identifiable {
         let id: Int
@@ -379,6 +433,7 @@ struct SVNDiffView: View {
     var icon: String?
     var rows: [Row] = []
     var dismiss: (() -> Void)?
+    var hasSkippedItems: Bool { rows.contains { $0.change.state == MSvnPathSkipped } }
 
     init(folder: URL, root: URL, summary: String) {
         self.folder = folder

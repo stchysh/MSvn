@@ -183,6 +183,17 @@
         }
       }
     },
+    "A pending item is out of date. Update this folder, then review your changes in the commit window.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待提交项目的版本过旧。更新当前目录后，提交窗口会重新列出改动，供你核对。"
+          }
+        }
+      }
+    },
     "A selected item changed status. Reopen Commit and review the working copy.": {
       "extractionState": "manual",
       "localizations": {
@@ -853,6 +864,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在检查访达扩展"
+          }
+        }
+      }
+    },
+    "Checking for out-of-date items…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在检查待提交项目的版本…"
           }
         }
       }
@@ -3654,6 +3676,17 @@
         }
       }
     },
+    "Open Commit Window": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直接查看提交列表"
+          }
+        }
+      }
+    },
     "Open Finder": {
       "extractionState": "manual",
       "localizations": {
@@ -5908,6 +5941,17 @@
         }
       }
     },
+    "The working copy is out of date. Run SVN Update on the affected folder, resolve any conflicts, and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作副本版本过旧。请在受影响的目录上执行「SVN 更新」，如有冲突，解决后再重试。"
+          }
+        }
+      }
+    },
     "These items changed or could not be moved to the Trash": {
       "extractionState": "manual",
       "localizations": {
@@ -6238,6 +6282,28 @@
         }
       }
     },
+    "Update and Review Changes": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新后查看提交列表"
+          }
+        }
+      }
+    },
+    "Update Before Committing?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提交前先更新？"
+          }
+        }
+      }
+    },
     "Update Failed": {
       "extractionState": "manual",
       "localizations": {
@@ -6256,6 +6322,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "更新完成，有冲突"
+          }
+        }
+      }
+    },
+    "Update Finished with Skipped Items": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新完成，部分项目已跳过"
           }
         }
       }

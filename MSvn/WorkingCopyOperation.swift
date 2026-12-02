@@ -14,6 +14,7 @@ nonisolated struct SVNChangedPath: Identifiable, Sendable {
     var canSelect: Bool { canCommit || canPrepare }
     var canPrepare: Bool { state == MSvnPathUnversioned || state == MSvnPathMissing }
     var canPreview: Bool { canSelect || state == MSvnPathConflicted }
+    var canOpenMergePreview: Bool { !isDirectory && canPreview }
     func label(in language: MSvnLanguage) -> String {
         switch state {
         case MSvnPathModified: language.text("Modified")
@@ -62,6 +63,19 @@ nonisolated struct WorkingCopyOperation: Sendable {
 
     let folder: URL
     let selection: Selection?
+
+    func outOfDatePath(repository: URL) async -> String? {
+        let check = Task.detached(priority: .userInitiated) { [folder] () -> String? in
+            let auth = SVNAuthentication(repository: repository) { _, _ in nil }
+            let cancellation = MSvnReadCancellation(isCancelled: { _ in Task.isCancelled ? 1 : 0 }, baton: nil)
+            guard let path = withExtendedLifetime(auth, {
+                MSvnOutOfDateCommitPath(folder.path(percentEncoded: false), auth.native, cancellation)
+            }) else { return nil }
+            defer { free(path) }
+            return String(cString: path)
+        }
+        return await withTaskCancellationHandler { await check.value } onCancel: { check.cancel() }
+    }
 
     func changes() -> Result<[SVNChangedPath], CheckoutRequest.Failure> {
         do {
@@ -147,11 +161,11 @@ nonisolated struct WorkingCopyOperation: Sendable {
         return .success(.init(text: String(cString: text), truncated: truncated != 0))
     }
 
-    func run(repository: URL, prompt: @escaping SVNAuthentication.Prompt,
+    func run(repository: URL, session: SVNAuthentication.Session? = nil, prompt: @escaping SVNAuthentication.Prompt,
              onEvent: @escaping @Sendable (SVNChangedPath) -> Void) -> Outcome {
         var message = [CChar](repeating: 0, count: 2048)
         let path = folder.path(percentEncoded: false)
-        let authentication = SVNAuthentication(repository: repository, prompt: prompt)
+        let authentication = SVNAuthentication(repository: repository, session: session, prompt: prompt)
         let sink = EventSink(onEvent)
         let baton = Unmanaged.passUnretained(sink).toOpaque()
         let notify: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, MSvnPathState) -> Void = { baton, path, state in

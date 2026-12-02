@@ -3,7 +3,7 @@ set -euo pipefail
 
 repo_dir="$(git rev-parse --show-toplevel)"
 commit="$(git -C "$repo_dir" rev-parse --verify HEAD)"
-output_dir="${1:-$repo_dir/dist}"
+output_dir="${1:-$repo_dir/dist}/$commit"
 build_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/msvn-build.XXXXXX")"
 trap 'rm -rf -- "$build_dir"' EXIT
 
@@ -28,7 +28,7 @@ lipo -verify_arch arm64 "$app/Contents/MacOS/MSvn"
 lipo -verify_arch arm64 "$extension/Contents/MacOS/MSvnFinder"
 codesign --verify --deep --strict "$app"
 
-archive="MSvn-macOS-arm64-$commit.zip"
+archive="MSvn-macOS-arm64-${commit:0:7}.zip"
 ditto -c -k --keepParent "$app" "$build_dir/$archive"
 (
     cd "$build_dir"

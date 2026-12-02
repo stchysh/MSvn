@@ -8,7 +8,7 @@ Apple Silicon Mac，macOS 27.2 或更新版本。Finder 集成使用应用内置
 
 ## 下载与构建
 
-每次推送到 `main` 后，[GitHub Actions](https://github.com/stchysh/MSvn/actions) 会逐个构建本次推送中的新提交。每个构建成功的提交都会以 `build-<完整提交 SHA>` 标签发布为独立的预发行版，附带 arm64 ZIP 和 SHA-256 校验文件。可在 [GitHub Releases](https://github.com/stchysh/MSvn/releases) 下载。构建包使用临时签名，适用于开发验证。
+每次推送到 `main` 后，GitHub Actions 会逐个构建本次推送中的新提交。每个构建成功的提交都会以 `build-<完整提交 SHA>` 标签发布为独立的预发行版，附带 `MSvn-macOS-arm64-<短提交号>.zip` 和对应的 `.zip.sha256` 校验文件。文件名使用提交 SHA 的前 7 位。构建包使用临时签名，适用于开发验证。[构建记录](https://github.com/stchysh/MSvn/actions) · [下载](https://github.com/stchysh/MSvn/releases)
 
 也可以在 Actions 中手动运行 `main` 分支的工作流，为所选提交构建发布。重新运行会保留已经发布的完整构建包。
 
@@ -19,4 +19,4 @@ brew install subversion apr
 bash scripts/package-macos.sh
 ```
 
-脚本使用当前 Git 提交中的源码，默认输出到 `dist/`。ZIP 内包含 `MSvn.app`、Finder 扩展和所需 SVN 运行库。仓库采用 [MIT 许可证](LICENSE)，随包分发的第三方许可位于应用与扩展各自的 `Contents/Resources/SubversionLicenses`。
+脚本使用当前 Git 提交中的源码，默认输出到 `dist/<完整提交 SHA>/`。ZIP 内包含 `MSvn.app`、Finder 扩展和所需 SVN 运行库。仓库采用 [MIT 许可证](LICENSE)，随包分发的第三方许可位于应用与扩展各自的 `Contents/Resources/SubversionLicenses`。

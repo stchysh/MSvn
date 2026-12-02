@@ -84,6 +84,23 @@ printf 'added only\n' > "$addCopy/projs/gameProj/select.msvn-text"
 printf 'leave untracked\n' > "$addCopy/projs/gameProj/leave.txt"
 touch "$addCopy/a-first.txt" "$addCopy/z-stale.txt"
 
+ignoreURL="file://${fixture// /%20}/ignore-repo"
+svnadmin create "$fixture/ignore-repo"
+svnmucc --config-dir "$config" -m 'Ignore fixture' \
+    mkdir "$ignoreURL/generated" mkdir "$ignoreURL/generated/tracked" > /dev/null
+svn --config-dir "$config" -q checkout "$ignoreURL" "$fixture/ignore-copy"
+
+staleURL="file://${fixture// /%20}/stale-repo"
+staleCopy="$fixture/stale-copy"
+svnadmin create "$fixture/stale-repo"
+svn --config-dir "$config" -q import "$fixture/seed" "$staleURL" -m seed
+svn --config-dir "$config" -q checkout "$staleURL/trunk" "$staleCopy"
+cp "$fixture/third" "$staleCopy/one.txt"
+svn --config-dir "$config" -q commit "$staleCopy/one.txt" -m 'Change a file while its directory stays at r1'
+svn --config-dir "$config" -q propset svn:ignore bin "$staleCopy"
+cp "$fixture/second" "$staleCopy/new.txt"
+svn --config-dir "$config" -q add "$staleCopy/new.txt"
+
 maintenanceURL="file://${fixture// /%20}/maintenance-repo"
 maintenance="$fixture/maintenance"
 svnadmin create "$fixture/maintenance-repo"

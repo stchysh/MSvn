@@ -53,12 +53,14 @@ nonisolated struct CheckoutRequest: Sendable {
                 MSvnLocalization.text("The working copy has an SVN write lock. After other SVN operations finish, use SVN Tools → Clean Up Working Copy… to release a stale lock.")
             case MSvnFailureDatabaseBusy:
                 MSvnLocalization.text("The local SVN database (wc.db) is busy. Wait for the current operation to finish, or quit the app using the database, and try again.")
+            case MSvnFailureOutOfDate:
+                MSvnLocalization.text("The working copy is out of date. Run SVN Update on the affected folder, resolve any conflicts, and try again.")
             default:
                 nil
             }
         }
 
-        var displayMessage: String { [message, workingCopyGuidance].compactMap { $0 }.joined(separator: "\n\n") }
+        var displayMessage: String { [workingCopyGuidance, message].compactMap { $0 }.joined(separator: "\n\n") }
     }
 
     enum Outcome: Sendable {

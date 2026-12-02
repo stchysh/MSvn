@@ -94,6 +94,7 @@ static const char *loadError = "Install Homebrew Subversion (brew install subver
     X(svn_client_propset_local) \
     X(svn_prop_name_is_valid) \
     X(svn_wc_read_kind2) \
+    X(svn_wc_revision_status2) \
     X(svn_wc_get_default_ignores) \
     X(svn_wc_match_ignore_list) \
     X(svn_cstring_split_append) \
@@ -128,6 +129,7 @@ static const char *loadError = "Install Homebrew Subversion (brew install subver
     SVN_CHECKOUT_FUNCTION(X) \
     X(svn_error_create) \
     X(svn_error_find_cause) \
+    X(svn_error_purge_tracing) \
     X(svn_error_clear) \
     X(svn_err_best_message)
 
@@ -204,7 +206,18 @@ static void configureAuthentication(svn_client_ctx_t *context, MSvnAuthenticatio
 
 static void reportError(svn_error_t *error, char *message, size_t messageSize) {
     char buffer[512];
-    snprintf(message, messageSize, "%s", library_svn_err_best_message(error, buffer, sizeof(buffer)));
+    const svn_error_t *chain = library_svn_error_purge_tracing(error);
+    size_t used = 0;
+    for (const svn_error_t *cause = chain; cause && used < messageSize; cause = cause->child) {
+        const char *detail = library_svn_err_best_message(cause, buffer, sizeof(buffer));
+        size_t remaining = messageSize - used;
+        // Standalone messages also serve as localization keys in the app.
+        int length = chain->child
+            ? snprintf(message + used, remaining, "%sE%06d: %s", cause == chain ? "" : "\n", (int)cause->apr_err, detail)
+            : snprintf(message, remaining, "%s", detail);
+        if (length < 0 || (size_t)length >= remaining) break;
+        used += (size_t)length;
+    }
     library_svn_error_clear(error);
 }
 
@@ -213,6 +226,10 @@ static MSvnFailureKind workingFailure(svn_error_t *error) {
     if (library_svn_error_find_cause(error, SVN_ERR_SQLITE_BUSY)) return MSvnFailureDatabaseBusy;
     if (library_svn_error_find_cause(error, SVN_ERR_WC_LOCKED) ||
         library_svn_error_find_cause(error, SVN_ERR_WC_CLEANUP_REQUIRED)) return MSvnFailureWorkingCopyLocked;
+    if (library_svn_error_find_cause(error, SVN_ERR_WC_NOT_UP_TO_DATE) ||
+        library_svn_error_find_cause(error, SVN_ERR_FS_OUT_OF_DATE) ||
+        library_svn_error_find_cause(error, SVN_ERR_FS_TXN_OUT_OF_DATE) ||
+        library_svn_error_find_cause(error, SVN_ERR_RA_OUT_OF_DATE)) return MSvnFailureOutOfDate;
     return MSvnFailureOther;
 }
 
@@ -500,6 +517,12 @@ static svn_error_t *receiveExpandedStatus(void *baton, const char *path,
         if (!*scan->relativeTarget) return receiveWorkingStatus(scan->rows, path, status, pool);
         return NULL;
     }
+
+    // A keep-local deletion can report unversioned children under deleted directories.
+    const char *parent = library_svn_dirent_dirname(path, pool);
+    svn_node_kind_t parentKind;
+    svn_error_t *error = library_svn_wc_read_kind2(&parentKind, scan->context->wc_ctx, parent, FALSE, FALSE, pool);
+    if (error || parentKind != svn_node_dir) return error;
     return visitUnversionedPath(path, scan->relativeTarget, NULL, scan, pool);
 }
 
@@ -1191,11 +1214,13 @@ struct ToolInfo {
     const char *token;
     const char *uuid;
     svn_node_kind_t kind;
+    svn_revnum_t lastChanged;
 };
 
 static svn_error_t *receiveToolInfo(void *baton, const char *path, const svn_client_info2_t *info, apr_pool_t *pool) {
     struct ToolInfo *result = baton;
     result->kind = info->kind;
+    result->lastChanged = info->last_changed_rev;
     result->uuid = info->repos_UUID ? library_apr_pstrdup(result->pool, info->repos_UUID) : NULL;
     if (info->lock) {
         result->owner = info->lock->owner ? library_apr_pstrdup(result->pool, info->lock->owner) : NULL;
@@ -1209,6 +1234,61 @@ static svn_error_t *toolInfo(struct ToolInfo *info, const char *path, const svn_
     info->pool = pool;
     return library_svn_client_info4(path, revision, revision, svn_depth_empty, FALSE, FALSE, FALSE, NULL,
                                     receiveToolInfo, info, context, pool);
+}
+
+struct CommitDirectory {
+    const char *path;
+    svn_revnum_t base;
+};
+
+struct CommitCheck {
+    apr_pool_t *pool;
+    apr_array_header_t *directories;
+    const char *stale;
+};
+
+static svn_error_t *checkCommitCandidate(void *baton, const char *path, const svn_client_status_t *status,
+                                         apr_pool_t *scratch) {
+    struct CommitCheck *check = baton;
+    MSvnPathState state = pathState(status);
+    if (!status->versioned || status->file_external ||
+        !((state >= MSvnPathModified && state <= MSvnPathReplaced) || state == MSvnPathMissing)) return NULL;
+    if (remoteState(status) != MSvnPathClean) {
+        check->stale = library_apr_pstrdup(check->pool, path);
+        return library_svn_error_create(SVN_ERR_CEASE_INVOCATION, NULL, NULL);
+    }
+    if (status->kind == svn_node_dir && state != MSvnPathAdded && SVN_IS_VALID_REVNUM(status->revision)) {
+        struct CommitDirectory *dir = library_apr_array_push(check->directories);
+        *dir = (struct CommitDirectory){library_apr_pstrdup(check->pool, path), status->revision};
+    }
+    return NULL;
+}
+
+static svn_error_t *scanCommitCandidates(const char *target, bool remote, struct CommitCheck *check,
+                                          svn_client_ctx_t *context, apr_pool_t *pool) {
+    const svn_opt_revision_t revision = {.kind = remote ? svn_opt_revision_head : svn_opt_revision_working};
+    return library_svn_client_status6(NULL, context, target, &revision, svn_depth_infinity, FALSE, remote,
+                                      TRUE, FALSE, TRUE, FALSE, NULL, checkCommitCandidate, check, pool);
+}
+
+// A directory may be stale even when status -u sees no incoming file or property changes:
+// committing a child advances the repository directory without updating its local base.
+static svn_error_t *directoryCommitIsStale(bool *stale, struct CommitDirectory dir, bool remote,
+                                            svn_client_ctx_t *context, apr_pool_t *pool) {
+    if (remote) {
+        const char *url = NULL;
+        struct ToolInfo info = {0};
+        const svn_opt_revision_t head = {.kind = svn_opt_revision_head};
+        svn_error_t *error = library_svn_client_url_from_path2(&url, dir.path, context, pool, pool);
+        if (!error && url) error = toolInfo(&info, url, &head, context, pool);
+        *stale = !error && url && info.lastChanged > dir.base;
+        return error;
+    }
+    svn_wc_revision_status_t *summary = NULL;
+    svn_error_t *error = library_svn_wc_revision_status2(&summary, context->wc_ctx, dir.path, NULL, TRUE,
+                                                         context->cancel_func, context->cancel_baton, pool, pool);
+    *stale = !error && !summary->switched && summary->max_rev > dir.base;
+    return error;
 }
 
 struct LockNotification {
@@ -1454,6 +1534,46 @@ MSvnOperationResult MSvnUpdate(const char *target, MSvnAuthentication authentica
     loadLibrary(message, messageSize);
 #endif
     return (MSvnOperationResult){MSvnOperationFailed, -1, MSvnFailureOther};
+}
+
+char *MSvnOutOfDateCommitPath(const char *path, MSvnAuthentication authentication, MSvnReadCancellation cancellation) {
+#if __has_include(<subversion-1/svn_client.h>) && __has_include(<apr.h>)
+    char message[128];
+    if (!loadLibrary(message, sizeof(message))) return NULL;
+    apr_pool_t *pool = library_svn_pool_create_ex(NULL, NULL);
+    apr_pool_t *scratch = library_svn_pool_create_ex(pool, NULL);
+    const char *target = library_svn_dirent_canonicalize(path, pool);
+    struct CommitCheck check = {pool, library_apr_array_make(pool, 4, sizeof(struct CommitDirectory)), NULL};
+    svn_client_ctx_t *context = NULL;
+    svn_error_t *error = createContext(&context, pool);
+    if (!error) {
+        configureAuthentication(context, &authentication, pool);
+        context->cancel_func = cancelRepositoryRead;
+        context->cancel_baton = &cancellation;
+        error = scanCommitCandidates(target, true, &check, context, scratch);
+        bool remote = !error;
+        if (error && !check.stale && !(cancellation.isCancelled && cancellation.isCancelled(cancellation.baton))) {
+            // The commit form also works offline or before the first sign-in.
+            library_svn_error_clear(error);
+            check.directories->nelts = 0;
+            library_apr_pool_clear(scratch);
+            error = scanCommitCandidates(target, false, &check, context, scratch);
+        }
+        for (int i = 0; !error && !check.stale && i < check.directories->nelts; i++) {
+            struct CommitDirectory dir = APR_ARRAY_IDX(check.directories, i, struct CommitDirectory);
+            library_apr_pool_clear(scratch);
+            bool stale = false;
+            error = directoryCommitIsStale(&stale, dir, remote, context, scratch);
+            if (stale) check.stale = dir.path;
+        }
+    }
+    if (error) library_svn_error_clear(error);
+    char *result = check.stale ? strdup(check.stale) : NULL;
+    library_apr_pool_destroy(pool);
+    return result;
+#else
+    return NULL;
+#endif
 }
 
 MSvnOperationResult MSvnCommit(const char *const *paths, const MSvnPathState *states, int count, const char *logMessage,

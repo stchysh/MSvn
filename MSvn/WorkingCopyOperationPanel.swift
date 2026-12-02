@@ -27,13 +27,41 @@ final class WorkingCopyOperationPanel: NSPanel, NSWindowDelegate {
     private var refreshHandler: (@MainActor () -> Void)?
     private var mergePanel: SVNMergePanel?
 
-    func confirmCommit(repositoryAddress: URL, operation: WorkingCopyOperation, recentMessages: @escaping () -> [String],
-                       showUnversioned: Bool = true,
-                       prepare: @escaping (SVNChangedPath) async -> CheckoutRequest.Failure?) async -> WorkingCopyOperation.Selection? {
-        let draft = SVNCommitDraft(operation: operation, showUnversioned: showUnversioned, prepare: prepare)
+    func chooseCommitAction(operation: WorkingCopyOperation, repository: URL, detail: String? = nil) async -> SVNCommitUpdateView.Choice {
+        await withCheckedContinuation { continuation in
+            var check: Task<Void, Never>?
+            var finished = false
+            @MainActor func finish(_ choice: SVNCommitUpdateView.Choice) {
+                guard !finished else { return }
+                finished = true
+                check?.cancel()
+                closeHandler = nil
+                orderOut(nil)
+                continuation.resume(returning: choice)
+            }
+            @MainActor func showChoice(_ reason: String?) {
+                present(SVNCommitUpdateView(folder: operation.folder, detail: reason, finish: finish),
+                        size: NSSize(width: 560, height: reason == nil ? 135 : 230), closable: true)
+            }
+            closeHandler = { finish(.cancel) }
+            showChoice(detail)
+            if detail == nil {
+                check = Task {
+                    let stale = await operation.outOfDatePath(repository: repository)
+                    guard !finished else { return }
+                    if let stale { showChoice(stale) } else { finish(.review) }
+                }
+            }
+        }
+    }
+
+    func confirmCommit(repositoryAddress: URL, draft: SVNCommitDraft,
+                       recentMessages: @escaping () -> [String]) async -> WorkingCopyOperation.Selection? {
         return await withCheckedContinuation { continuation in
+            var finished = false
             @MainActor func finish(_ selection: WorkingCopyOperation.Selection?) {
-                guard closeHandler != nil, mergePanel == nil else { return }
+                guard !finished, mergePanel == nil else { return }
+                finished = true
                 closeHandler = nil
                 refreshHandler = nil
                 orderOut(nil)
@@ -99,43 +127,29 @@ final class WorkingCopyOperationPanel: NSPanel, NSWindowDelegate {
     }
 
     private func showDiff(_ change: SVNChangedPath, draft: SVNCommitDraft) {
-        guard attachedSheet == nil else { return }
+        guard change.canOpenMergePreview, attachedSheet == nil else { return }
         if let mergePanel {
             mergePanel.makeKeyAndOrderFront(nil)
             return
         }
         guard !draft.isBusy else { return }
-        let operation = draft.operation
-        if !change.isDirectory {
-            let display = screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1100, height: 720)
-            let panel = SVNMergePanel(change: change, folder: operation.folder, display: display)
-            panel.onClose = { [weak self, weak panel] didWrite in
-                guard let self, let panel else { return }
-                panel.close()
-                mergePanel = nil
-                draft.isMergeOpen = false
-                standardWindowButton(.closeButton)?.isEnabled = true
-                makeKeyAndOrderFront(nil)
-                if didWrite { Task { await draft.refresh() } }
-            }
-            mergePanel = panel
-            draft.isMergeOpen = true
-            standardWindowButton(.closeButton)?.isEnabled = false
-            panel.setFrameOrigin(NSPoint(x: display.midX - panel.frame.width / 2,
-                                         y: display.midY - panel.frame.height / 2))
-            panel.makeKeyAndOrderFront(nil)
-            return
+        let display = screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1100, height: 720)
+        let panel = SVNMergePanel(change: change, folder: draft.operation.folder, display: display)
+        panel.onClose = { [weak self, weak panel] didWrite in
+            guard let self, let panel else { return }
+            panel.close()
+            mergePanel = nil
+            draft.isMergeOpen = false
+            standardWindowButton(.closeButton)?.isEnabled = true
+            makeKeyAndOrderFront(nil)
+            if didWrite { Task { await draft.refresh() } }
         }
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 740, height: 500),
-                            styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        let title = MSvnWindowTitle.make(language.text("SVN Diff"))
-        panel.title = title
-        panel.isReleasedWhenClosed = false
-        panel.contentView = msvnHostingView(SVNDiffView(operation: operation, change: change,
-            title: title, close: { [weak self, weak panel] in
-                if let panel { self?.endSheet(panel) }
-            }))
-        beginSheet(panel)
+        mergePanel = panel
+        draft.isMergeOpen = true
+        standardWindowButton(.closeButton)?.isEnabled = false
+        panel.setFrameOrigin(NSPoint(x: display.midX - panel.frame.width / 2,
+                                     y: display.midY - panel.frame.height / 2))
+        panel.makeKeyAndOrderFront(nil)
     }
 
     func showProgress(_ progress: SVNProgress) {

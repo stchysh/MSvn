@@ -18,7 +18,7 @@ typedef enum {
 } MSvnOperationStatus;
 
 typedef enum {
-    MSvnFailureNone, MSvnFailureOther, MSvnFailureWorkingCopyLocked, MSvnFailureDatabaseBusy
+    MSvnFailureNone, MSvnFailureOther, MSvnFailureWorkingCopyLocked, MSvnFailureDatabaseBusy, MSvnFailureOutOfDate
 } MSvnFailureKind;
 
 typedef struct {
@@ -151,6 +151,8 @@ int MSvnReadRepositoryLock(const char *path, const char *url, MSvnAuthentication
 MSvnOperationResult MSvnUpdate(const char *target, MSvnAuthentication authentication,
                                void (*notify)(void *, const char *, MSvnPathState), void *baton,
                                char *message, size_t messageSize);
+// Read-only commit check. The caller frees the path. NULL means no stale path was confirmed.
+char *MSvnOutOfDateCommitPath(const char *target, MSvnAuthentication authentication, MSvnReadCancellation cancellation);
 MSvnOperationResult MSvnCommit(const char *const *paths, const MSvnPathState *states, int count,
                                const char *logMessage, MSvnAuthentication authentication,
                                void (*notify)(void *, const char *, MSvnPathState), void *baton,

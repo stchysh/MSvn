@@ -55,6 +55,9 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
                 try await testMenus(fixture)
                 try await testCommitAddress(fixture, remote: remote)
                 try await testAdd(fixture)
+                try await SVNWorker.runThrowing { try Self.testIgnoreTrackedDirectory(fixture.appending(path: "ignore-copy")) }
+                try await SVNWorker.runThrowing { try Self.testOutOfDateCommit(fixture.appending(path: "stale-copy")) }
+                try await testUpdateBeforeCommit(fixture)
                 try await testFilePreviews(fixture)
                 try await testCheckoutFromFinder(fixture)
                 try await testCheckoutDestination(fixture, repository: repository)
@@ -387,7 +390,7 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
                 service.commitHistory.clear()
                 try Self.require(view.recentMessages().isEmpty && view.draft.message == "Draft for the language switching test"
                                  && view.draft.checked == checked, "Clearing message history updates an open Commit without losing the draft")
-                guard let firstChange = view.draft.rows.first(where: \.canPreview) else {
+                guard let firstChange = view.draft.rows.first(where: \.canOpenMergePreview) else {
                     throw Self.problem("Expected an editable difference")
                 }
                 view.showDiff(firstChange)
@@ -508,6 +511,163 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
                              "Add rechecks current ignore rules and reports additions retained after a partial failure")
         }
         print("PASS expanded Commit, selective parent dependencies, Finder Add panel, ignores and auto-properties")
+    }
+
+    nonisolated private static func testIgnoreTrackedDirectory(_ root: URL) throws {
+        let generated = root.appending(path: "generated", directoryHint: .isDirectory)
+        let localFile = generated.appending(path: "tracked/local.txt")
+        let localDirectory = generated.appending(path: "tracked/local-output", directoryHint: .isDirectory)
+        let localContent = Data("keep local\n".utf8)
+        try localContent.write(to: localFile)
+        try FileManager.default.createDirectory(at: localDirectory, withIntermediateDirectories: false)
+        try SVNMetadataChange(folder: root, name: "svn:ignore", expected: nil,
+                              value: Data("generated\n".utf8), keepLocal: generated).apply()
+
+        let changes = try WorkingCopyOperation(folder: root, selection: nil).changes().get()
+        try require(changes.contains { $0.path == root.path && $0.state == MSvnPathModified }
+            && changes.contains { $0.path == generated.path && $0.state == MSvnPathDeleted && $0.isDirectory }
+            && !changes.contains { $0.state == MSvnPathUnversioned },
+            "Commit lists the ignore property and directory deletion without offering local descendants for addition")
+        try require(changes.allSatisfy { !$0.canOpenMergePreview },
+                    "Commit omits diff previews for modified and deleted directories")
+        try require(try SVNAddOperation.candidates(at: localFile, recursive: false).isEmpty,
+                    "A direct Add scan skips unversioned files under a scheduled deletion")
+        let repository = try SVNRepositoryLocation.readURLs(from: root).root
+        let operation = WorkingCopyOperation(folder: root,
+            selection: .init(message: "Unversion and ignore generated", changes: changes.filter(\.canCommit)))
+        let prepared = try operation.prepareSelectedChanges().get()
+        guard case .finished = prepared.run(repository: repository, prompt: { _, _ in nil }, onEvent: { _ in }) else {
+            throw problem("Could not commit the ignore rule and directory deletion")
+        }
+        try require(try SVNLocalMetadata.state(of: generated) == MSvnItemIgnored
+                    && Data(contentsOf: localFile) == localContent,
+                    "Committing the deletion keeps the local directory ignored and preserves its files")
+        print("PASS Commit after unversioning and ignoring a directory with local descendants")
+    }
+
+    nonisolated private static func testOutOfDateCommit(_ folder: URL) throws {
+        let repository = try SVNRepositoryLocation.readURLs(from: folder).root
+        let update = WorkingCopyOperation(folder: folder, selection: nil)
+        let changes = try update.changes().get().filter(\.canCommit)
+        try require(Set(changes.map { $0.relative(to: folder) }) == [".", "new.txt"], "Directory property and new file are pending")
+        let commit = WorkingCopyOperation(folder: folder, selection: .init(message: "Add new.txt and ignore bin", changes: changes))
+        let prompt: SVNAuthentication.Prompt = { _, _ in nil }
+        guard case .failed(let failure) = commit.run(repository: repository, prompt: prompt, onEvent: { _ in }) else {
+            throw problem("An out-of-date directory property commit must fail")
+        }
+        let guidance = localized("The working copy is out of date. Run SVN Update on the affected folder, resolve any conflicts, and try again.")
+        let chinese = MSvnLocalization.$operationLanguage.withValue(.simplifiedChinese) { failure.displayMessage }
+        try require(failure.workingCopyKind == MSvnFailureOutOfDate && failure.displayMessage.hasPrefix(guidance)
+                    && chinese.contains("SVN 更新") && failure.message.contains(folder.path) && failure.message.contains("E160028"),
+                    "A stale commit shows the affected path, repository error and localized update guidance")
+        guard case .finished(2, false, _) = update.run(repository: repository, prompt: prompt, onEvent: { _ in }),
+              case .finished(3, false, _) = commit.run(repository: repository, prompt: prompt, onEvent: { _ in }) else {
+            throw problem("Updating must allow the same selected changes to be committed")
+        }
+        print("PASS out-of-date commit details, update guidance and retry with pending changes")
+    }
+
+    private func waitForOperationView<Content: View>(_ type: Content.Type, title: String,
+            matching: (Content) -> Bool) async throws -> Content {
+        for _ in 0..<160 {
+            for panel in NSApp.windows where panel.isVisible && panel.title == title {
+                if let view = (panel.contentView as? NSHostingView<MSvnLocalizedView<Content>>)?.rootView.content,
+                   matching(view) { return view }
+            }
+            try await Task.sleep(for: .milliseconds(35))
+        }
+        throw Self.problem("Timed out waiting for \(Content.self) in \(title)")
+    }
+
+    private func testUpdateBeforeCommit(_ fixture: URL) async throws {
+        let folder = fixture.appending(path: "stale-copy", directoryHint: .isDirectory)
+        let urls = try SVNRepositoryLocation.readURLs(from: folder)
+        let history = service.commitHistory
+        try Self.require(history.count == 0, "Recovery fixture starts with an empty commit history")
+        defer { history.clear() }
+        let request = FinderSVNRequest(action: .commit, folder: folder, workingCopyRoot: folder)
+        guard let link = request.link else { throw Self.problem("Missing Finder commit request") }
+        let commitTitle = windowTitle("SVN Commit")
+        let updateTitle = windowTitle("SVN Update")
+        let config = fixture.appending(path: "config").path
+        func command(_ name: String, _ arguments: [String]) throws {
+            try Self.runSystem("/usr/bin/env", [name, "--config-dir", config] + arguments)
+        }
+        func head() throws -> String {
+            try Self.runSystem("/usr/bin/env", ["svnlook", "youngest", fixture.appending(path: "stale-repo").path])
+        }
+        func prompt() async throws -> SVNCommitUpdateView {
+            try await waitForOperationView(SVNCommitUpdateView.self, title: commitTitle) { $0.detail != nil }
+        }
+        func form() async throws -> SVNCommitView {
+            try await waitForOperationView(SVNCommitView.self, title: commitTitle) { !$0.draft.isBusy && !$0.draft.rows.isEmpty }
+        }
+        let tracked = folder.appending(path: "one.txt")
+        let selected = folder.appending(path: "draft.txt")
+        let unchecked = folder.appending(path: "unchecked.txt")
+        try Data("child changed at r4\n".utf8).write(to: tracked)
+        try command("svn", ["commit", tracked.path, "-m", "Child-only commit"])
+        try command("svn", ["propset", "fixture:review", "yes", folder.path])
+        try Data("keep selected\n".utf8).write(to: selected)
+        try Data("leave out\n".utf8).write(to: unchecked)
+        try command("svn", ["add", unchecked.path])
+
+        service.application(NSApp, open: [link])
+        let first = try await prompt()
+        try Self.require(first.detail == folder.path && MSvnWorkingBaseRevision(folder.path) == 3,
+                         "Mixed-revision directory is identified before either the form or an update")
+        first.finish(.cancel)
+        await Task.yield()
+        service.application(NSApp, open: [link])
+        try await prompt().finish(.review)
+        let skipped = try await form()
+        try Self.require(MSvnWorkingBaseRevision(folder.path) == 3 && (try head()) == "4", "Review and Cancel keep the original base")
+        skipped.finish(nil)
+        await Task.yield()
+        service.application(NSApp, open: [link])
+        try await prompt().finish(.update)
+        let view = try await form()
+        try Self.require(view.draft.updateNotice?.contains("r4") == true && MSvnWorkingBaseRevision(folder.path) == 4
+                         && (try head()) == "4", "Update reopens a refreshed form before writing to the repository")
+
+        try command("svnmucc", ["-m", "Unrelated change", "mkdir", urls.root.appending(path: "unrelated").absoluteString])
+        let stale = await view.draft.operation.outOfDatePath(repository: urls.root)
+        try Self.require(stale == nil, "An unrelated HEAD revision does not require an update")
+        try command("svnmucc", ["-m", "Change while editing", "put", fixture.appending(path: "third").path,
+                                 urls.address.appending(path: "other.txt").absoluteString])
+        let message = "  Keep my draft\nsecond line  "
+        view.draft.message = message
+        let checked = Set([folder.path, selected.path])
+        view.draft.checked = checked
+        guard let selection = view.draft.selection else { throw Self.problem("Missing draft selection") }
+        view.finish(selection)
+        let rejected = try await prompt()
+        try Self.require(rejected.detail?.contains("E160028") == true, "A stale commit detected after opening offers the same recovery")
+        rejected.finish(.update)
+        let reopened = try await form()
+        try Self.require(reopened.draft.message == message && reopened.draft.checked == checked
+                         && reopened.draft.rows.contains { $0.path == selected.path && $0.state == MSvnPathAdded }
+                         && reopened.draft.updateNotice?.contains("r6") == true && (try head()) == "6" && history.count == 0,
+                         "Review restores the message and the prepared selection and waits for explicit confirmation")
+        reopened.finish(reopened.draft.selection)
+        let committed = try await waitForOperationView(SVNProgressView.self, title: commitTitle) { $0.model.dismiss != nil }
+        try Self.require(try head() == "7" && history.messages(for: urls.root) == [selection.message]
+                         && SVNWorkingStatus.read(unchecked, recursive: false).first?.change.state == MSvnPathAdded,
+                         "Explicit confirmation commits once and leaves the unchecked file pending")
+        committed.model.dismiss?()
+
+        try Data("overlapping local edit\n".utf8).write(to: tracked)
+        try command("svnmucc", ["-m", "Overlapping remote edit", "put", fixture.appending(path: "second").path,
+                                 urls.address.appending(path: "one.txt").absoluteString])
+        service.application(NSApp, open: [link])
+        let conflict = try await prompt()
+        try Self.require(conflict.detail == tracked.path, "Concurrent edits to a file are detected before the form")
+        conflict.finish(.update)
+        let result = try await waitForOperationView(SVNProgressView.self, title: updateTitle) { $0.model.dismiss != nil }
+        try Self.require(result.model.summary == localized("Update Finished with Conflicts") && (try head()) == "8",
+                         "A conflicting update stays on its result and never submits")
+        result.model.dismiss?()
+        print("PASS commit preflight, opt-in update, draft recovery, explicit confirmation and conflict results")
     }
 
     private func testFilePreviews(_ fixture: URL) async throws {

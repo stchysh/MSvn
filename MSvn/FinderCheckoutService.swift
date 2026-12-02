@@ -670,65 +670,89 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
         }
         let repository = location.root
 
-        let selection: WorkingCopyOperation.Selection?
-        if isCommit {
-            guard let confirmed = await panel.confirmCommit(repositoryAddress: location.address, operation: lookup,
-                                                           recentMessages: { [commitHistory] in commitHistory.messages(for: repository) },
-                                                           showUnversioned: settings.showUnversionedAtCommit, prepare: { change in
-                do {
-                    return try await self.whileWriting(root: root) {
-                        await SVNWorker.run { lookup.prepare(change) }
-                    }
-                } catch {
-                    return .init(message: (error as? CheckoutRequest.Failure)?.message ?? error.localizedDescription)
+        let draft = isCommit ? SVNCommitDraft(operation: lookup, showUnversioned: settings.showUnversionedAtCommit) { change in
+            do {
+                return try await self.whileWriting(root: root) {
+                    await SVNWorker.run { lookup.prepare(change) }
                 }
-            }) else { return .cancelled }
-            selection = confirmed
-        } else {
-            selection = nil
-        }
-
-        var localAccess: URL?
-        defer { localAccess?.stopAccessingSecurityScopedResource() }
-        if repository.isFileURL {
-            localAccess = finderAccess.startAccess(to: repository, writable: isCommit)
-            let format = repository.appending(path: "format", directoryHint: .notDirectory)
-            let files = FileManager.default
-            if !files.isReadableFile(atPath: format.path(percentEncoded: false)) ||
-                (isCommit && !FinderCheckoutAccess.canWrite(to: repository)) {
-                localAccess?.stopAccessingSecurityScopedResource()
-                localAccess = nil
-                guard let granted = await requestFinderFolderAccess(for: repository, writable: isCommit) else { return .cancelled }
-                localAccess = granted
+            } catch {
+                return .init(message: (error as? CheckoutRequest.Failure)?.message ?? error.localizedDescription)
             }
+        } : nil
+        let session = SVNAuthentication.Session()
+        var action = SVNCommitUpdateView.Choice.update
+        if isCommit {
+            let readAccess = repository.isFileURL ? finderAccess.startAccess(to: repository, writable: false) : nil
+            defer { readAccess?.stopAccessingSecurityScopedResource() }
+            action = await panel.chooseCommitAction(operation: lookup, repository: repository)
         }
 
-        let operation = WorkingCopyOperation(folder: folder, selection: selection)
-        let progress = SVNProgress(folder: folder, root: root,
-                                   summary: isCommit ? MSvnLocalization.text("Committing…") : MSvnLocalization.text("Updating…"))
-        let prepared: WorkingCopyOperation
-        let outcome: WorkingCopyOperation.Outcome
-        do {
-            (prepared, outcome) = try await whileWriting(root: root) {
-                await run(operation, repository: repository, in: panel, progress: progress)
+        while action != .cancel {
+            let committing = action == .review
+            panel.title = MSvnWindowTitle.make(MSvnLocalization.text(committing ? "SVN Commit" : "SVN Update"))
+            var selection: WorkingCopyOperation.Selection?
+            if committing {
+                guard let draft, let confirmed = await panel.confirmCommit(repositoryAddress: location.address, draft: draft,
+                    recentMessages: { [commitHistory] in commitHistory.messages(for: repository) }) else { return .cancelled }
+                selection = confirmed
             }
-        } catch {
-            showAlert(errorTitle, detail: (error as? CheckoutRequest.Failure)?.message ?? error.localizedDescription)
-            return .failure
-        }
-        releaseWrites(selectedPath, in: panel)
+            let operation = WorkingCopyOperation(folder: folder, selection: selection)
+            let progress = SVNProgress(folder: folder, root: root,
+                summary: MSvnLocalization.text(committing ? "Committing…" : "Updating…"))
+            let prepared: WorkingCopyOperation
+            let outcome: WorkingCopyOperation.Outcome
+            do {
+                (prepared, outcome) = try await withToolRepository(at: repository, writable: committing) {
+                    try await self.whileWriting(root: root) {
+                        await self.run(operation, repository: repository, session: session, in: panel, progress: progress)
+                    }
+                }
+            } catch is CancellationError {
+                return .cancelled
+            } catch {
+                showAlert(committing ? "Couldn’t Commit" : "Couldn’t Update",
+                          detail: (error as? CheckoutRequest.Failure)?.message ?? error.localizedDescription)
+                return .failure
+            }
 
+            if let draft {
+                switch outcome {
+                case .failed(let failure) where committing && failure.workingCopyKind == MSvnFailureOutOfDate:
+                    if let selected = prepared.selection { draft.rememberPreparedSelection(selected) }
+                    action = await panel.chooseCommitAction(operation: lookup, repository: repository, detail: failure.message)
+                    continue
+                case .finished(let revision?, false, let warning) where !committing && !progress.hasSkippedItems:
+                    draft.updateNotice = [MSvnLocalization.text("Updated to r\(revision)"), warning]
+                        .filter { !$0.isEmpty }.joined(separator: "\n")
+                    action = .review
+                    continue
+                default: break
+                }
+            }
+            releaseWrites(selectedPath, in: panel)
+            return await finishWorkingCopyOperation(outcome, selection: selection, prepared: prepared, repository: repository,
+                                                    panel: panel, progress: progress)
+        }
+        return .cancelled
+    }
+
+    private func finishWorkingCopyOperation(_ outcome: WorkingCopyOperation.Outcome, selection: WorkingCopyOperation.Selection?,
+                                            prepared: WorkingCopyOperation, repository: URL, panel: WorkingCopyOperationPanel,
+                                            progress: SVNProgress) async -> OperationOutcome {
+        let isCommit = selection != nil
         let completion: OperationOutcome
         switch outcome {
         case .finished(let revision, let hasConflicts, let warning):
             completion = revision != nil || isCommit || hasConflicts ? .success : .failure
-            progress.icon = (hasConflicts || completion == .failure || !warning.isEmpty)
+            progress.icon = (hasConflicts || progress.hasSkippedItems || completion == .failure || !warning.isEmpty)
                 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
             progress.detail = warning
             if hasConflicts {
                 progress.summary = MSvnLocalization.text("Update Finished with Conflicts")
                 progress.detail = [MSvnLocalization.text("Resolve the listed conflicts before committing."), warning]
                     .filter { !$0.isEmpty }.joined(separator: "\n\n")
+            } else if !isCommit && progress.hasSkippedItems {
+                progress.summary = MSvnLocalization.text("Update Finished with Skipped Items")
             } else if let revision {
                 if let selection { commitHistory.record(selection.message, for: repository) }
                 progress.summary = isCommit
@@ -755,7 +779,7 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
         return completion
     }
 
-    private func run(_ operation: WorkingCopyOperation, repository: URL, in panel: WorkingCopyOperationPanel,
+    private func run(_ operation: WorkingCopyOperation, repository: URL, session: SVNAuthentication.Session, in panel: WorkingCopyOperationPanel,
                      progress: SVNProgress) async -> (WorkingCopyOperation, WorkingCopyOperation.Outcome) {
         panel.showProgress(progress)
         let (events, continuation) = AsyncStream<SVNChangedPath>.makeStream()
@@ -764,7 +788,7 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
             defer { continuation.finish() }
             switch operation.prepareSelectedChanges() {
             case .success(let prepared):
-                let outcome = prepared.run(repository: repository, prompt: { username, retrying in
+                let outcome = prepared.run(repository: repository, session: session, prompt: { username, retrying in
                     let login = await panel.requestCredentials(for: repository, suggestedUsername: username, retrying: retrying)
                     if login != nil { panel.showProgress(progress) }
                     return login
