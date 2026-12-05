@@ -230,12 +230,10 @@ struct SVNWorkingToolsView: View {
         Table(rows, selection: $selection) {
             if model.action == .revert {
                 TableColumn("Undo") { row in
-                    Toggle("", isOn: Binding(get: { checked.contains(row.id) }, set: { include in
-                        if include { checked.insert(row.id) } else { checked.remove(row.id) }
-                    }))
-                    .labelsHidden()
-                    .accessibilityLabel(relative(row))
-                    .disabled(model.busy)
+                    Toggle("", isOn: $checked.checkbox(for: row.id, isDirectory: row.change.isDirectory))
+                        .labelsHidden()
+                        .accessibilityLabel(relative(row))
+                        .disabled(model.busy)
                 }
                 .width(54)
             }

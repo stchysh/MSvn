@@ -1044,6 +1044,17 @@
         }
       }
     },
+    "Choose an export destination outside the selected item.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择与源项目分开的导出位置。"
+          }
+        }
+      }
+    },
     "Choose and Preview Patch…": {
       "extractionState": "manual",
       "localizations": {
@@ -1073,6 +1084,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "请选择包含 .svn 的 SVN 工作副本根目录。"
+          }
+        }
+      }
+    },
+    "Choose the folder in which to export %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请选择存放“%@”的导出目录。"
           }
         }
       }
@@ -1759,6 +1781,17 @@
         }
       }
     },
+    "Could not open %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开“%@”。"
+          }
+        }
+      }
+    },
     "Could not open Finder. Open it from the Dock and check again.": {
       "extractionState": "manual",
       "localizations": {
@@ -2045,6 +2078,17 @@
         }
       }
     },
+    "Delete %@? Existing items go to the Trash, including folder contents. Versioned items are scheduled for deletion.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除“%@”？本地项目及目录内容将移到废纸篓。已纳入版本控制的项目会标记为待删除。"
+          }
+        }
+      }
+    },
     "Delete Entire Directory": {
       "extractionState": "manual",
       "localizations": {
@@ -2063,6 +2107,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "删除属性"
+          }
+        }
+      }
+    },
+    "Deleted %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已删除“%@”。"
           }
         }
       }
@@ -2437,6 +2492,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "展开目录"
+          }
+        }
+      }
+    },
+    "Export": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出"
+          }
+        }
+      }
+    },
+    "Exported to %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已导出到 %@"
+          }
+        }
+      }
+    },
+    "Export…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出…"
           }
         }
       }
@@ -3687,6 +3775,17 @@
         }
       }
     },
+    "Open File": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开文件"
+          }
+        }
+      }
+    },
     "Open Finder": {
       "extractionState": "manual",
       "localizations": {
@@ -4457,6 +4556,17 @@
         }
       }
     },
+    "Revert": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还原"
+          }
+        }
+      }
+    },
     "Revert %lld items? MSvn will back up local files before replacing them.": {
       "extractionState": "manual",
       "localizations": {
@@ -4566,6 +4676,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "撤销完成。文件副本位于 %@"
+          }
+        }
+      }
+    },
+    "Revert local changes to %@? Existing file contents will be backed up.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还原“%@”的本地更改？现有文件内容会先备份。"
           }
         }
       }
@@ -5226,6 +5347,17 @@
         }
       }
     },
+    "Show in Finder": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Finder 中显示"
+          }
+        }
+      }
+    },
     "Show only changed paths in this directory": {
       "extractionState": "manual",
       "localizations": {
@@ -5677,6 +5809,17 @@
         }
       }
     },
+    "The item could not be moved to the Trash.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将此项目移到废纸篓。"
+          }
+        }
+      }
+    },
     "The list of external working copies has changed. Preview again.": {
       "extractionState": "manual",
       "localizations": {
@@ -5952,6 +6095,17 @@
         }
       }
     },
+    "The working copy root cannot be deleted.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法删除工作副本根目录。"
+          }
+        }
+      }
+    },
     "These items changed or could not be moved to the Trash": {
       "extractionState": "manual",
       "localizations": {
@@ -6047,6 +6201,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "此文件没有可处理的文本冲突。"
+          }
+        }
+      }
+    },
+    "This folder contains a working copy or items that cannot be moved to the Trash.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此目录包含工作副本或无法移到废纸篓的项目。"
           }
         }
       }
@@ -6271,6 +6436,17 @@
         }
       }
     },
+    "Update": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新"
+          }
+        }
+      }
+    },
     "Update %@ to %@": {
       "extractionState": "manual",
       "localizations": {
@@ -6278,17 +6454,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "将 %@ 更新到 %@"
-          }
-        }
-      }
-    },
-    "Update and Review Changes": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "更新后查看提交列表"
           }
         }
       }
@@ -6333,6 +6498,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "更新完成，部分项目已跳过"
+          }
+        }
+      }
+    },
+    "Update and Review Changes": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新后查看提交列表"
           }
         }
       }

@@ -101,12 +101,10 @@ struct SVNAddView: View {
             .disabled(model.busy)
             Table(model.rows, selection: $selectedPath) {
                 TableColumn("Add") { row in
-                    Toggle("", isOn: Binding(get: { model.checked.contains(row.id) }, set: { enabled in
-                        if enabled { model.checked.insert(row.id) } else { model.checked.remove(row.id) }
-                    }))
-                    .labelsHidden()
-                    .accessibilityLabel(row.relative(to: model.root))
-                    .disabled(model.busy)
+                    Toggle("", isOn: $model.checked.checkbox(for: row.id, isDirectory: row.isDirectory))
+                        .labelsHidden()
+                        .accessibilityLabel(row.relative(to: model.root))
+                        .disabled(model.busy)
                 }
                 .width(48)
                 TableColumn("Path") { row in

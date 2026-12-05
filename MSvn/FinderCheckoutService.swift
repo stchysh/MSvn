@@ -631,6 +631,53 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
         return .success
     }
 
+    private func performCommitRowAction(_ action: SVNCommitRowAction, row: SVNChangedPath, root: URL,
+                                        repository: URL, session: SVNAuthentication.Session) async throws -> String {
+        func write<T>(_ work: @MainActor () async throws -> T) async throws -> T {
+            defer { NotificationCenter.default.post(name: .svnWorkingCopyChanged, object: root) }
+            return try await whileWriting(root: root, work)
+        }
+        switch action {
+        case .export(let destination):
+            return try await SVNWorker.runThrowing {
+                _ = try row.currentStatus(in: root)
+                try row.export(to: destination)
+                return MSvnLocalization.text("Exported to \(destination.path(percentEncoded: false))")
+            }
+        case .revert:
+            return try await write {
+                try await SVNWorker.runThrowing {
+                    let status = try row.currentStatus(in: root)
+                    return try SVNWorkingTools.revert([status], root: root)
+                }
+            }
+        case .delete:
+            return try await write { try await row.deleteFromCommit(in: root) }
+        case .update(let revision):
+            return try await withToolRepository(at: repository) {
+                try await write {
+                    try await SVNWorker.runThrowing {
+                        _ = try row.currentStatus(in: root)
+                        let auth = SVNAuthentication(repository: repository, session: session) { username, retrying in
+                            let panel = WorkingCopyOperationPanel(title: MSvnLocalization.text("SVN Repository Sign-In"), folder: row.url)
+                            defer { panel.close() }
+                            return await panel.requestCredentials(for: repository, suggestedUsername: username, retrying: retrying)
+                        }
+                        let result = try SVNAdvancedJob(kind: MSvnToolUpdateRevision, last: revision).run(target: row.url, auth: auth)
+                        var notices = [String]()
+                        if result.revision >= 0 { notices.append(MSvnLocalization.text("Updated to r\(result.revision)")) }
+                        if result.conflicts { notices.append(MSvnLocalization.text("Update Finished with Conflicts")) }
+                        if result.rows.contains(where: { $0.state == MSvnPathSkipped }) {
+                            notices.append(MSvnLocalization.text("Update Finished with Skipped Items"))
+                        }
+                        if !result.detail.isEmpty { notices.append(result.detail) }
+                        return notices.joined(separator: "\n")
+                    }
+                }
+            }
+        }
+    }
+
     private func operateOnWorkingCopy(_ request: FinderSVNRequest) async -> OperationOutcome {
         let isCommit = request.action == .commit
         let errorTitle: LocalizedStringResource = isCommit ? "Couldn’t Commit" : "Couldn’t Update"
@@ -670,7 +717,11 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
         }
         let repository = location.root
 
-        let draft = isCommit ? SVNCommitDraft(operation: lookup, showUnversioned: settings.showUnversionedAtCommit) { change in
+        let session = SVNAuthentication.Session()
+        let draft = isCommit ? SVNCommitDraft(operation: lookup, root: root, showUnversioned: settings.showUnversionedAtCommit,
+            rowAction: { action, row in
+                try await self.performCommitRowAction(action, row: row, root: root, repository: repository, session: session)
+            }) { change in
             do {
                 return try await self.whileWriting(root: root) {
                     await SVNWorker.run { lookup.prepare(change) }
@@ -679,7 +730,6 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
                 return .init(message: (error as? CheckoutRequest.Failure)?.message ?? error.localizedDescription)
             }
         } : nil
-        let session = SVNAuthentication.Session()
         var action = SVNCommitUpdateView.Choice.update
         if isCommit {
             let readAccess = repository.isFileURL ? finderAccess.startAccess(to: repository, writable: false) : nil

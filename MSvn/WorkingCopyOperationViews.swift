@@ -5,6 +5,8 @@ import SwiftUI
 
 @Observable final class SVNCommitDraft {
     let operation: WorkingCopyOperation
+    let root: URL
+    let rowAction: (SVNCommitRowAction, SVNChangedPath) async throws -> String
     private let language = MSvnLocalization.language
     private let prepare: (SVNChangedPath) async -> CheckoutRequest.Failure?
     private(set) var rows: [SVNChangedPath] = []
@@ -19,9 +21,12 @@ import SwiftUI
     var message = ""
     var updateNotice: String?
 
-    init(operation: WorkingCopyOperation, showUnversioned: Bool = true,
+    init(operation: WorkingCopyOperation, root: URL, showUnversioned: Bool = true,
+         rowAction: @escaping (SVNCommitRowAction, SVNChangedPath) async throws -> String,
          prepare: @escaping (SVNChangedPath) async -> CheckoutRequest.Failure?) {
         self.operation = operation
+        self.root = root
+        self.rowAction = rowAction
         self.prepare = prepare
         self.showUnversioned = showUnversioned
     }
@@ -42,12 +47,34 @@ import SwiftUI
         await load()
     }
 
+    func perform(_ action: SVNCommitRowAction, on row: SVNChangedPath) async {
+        guard !isBusy, !isMergeOpen else { return }
+        isBusy = true
+        defer { isBusy = false }
+        var failure: String?
+        updateNotice = nil
+        do {
+            updateNotice = try await rowAction(action, row)
+        } catch is CancellationError {
+        } catch {
+            failure = (error as? CheckoutRequest.Failure)?.displayMessage ?? error.localizedDescription
+        }
+        await load()
+        if let failure { error = failure }
+    }
+
     func rememberPreparedSelection(_ selection: WorkingCopyOperation.Selection) {
         if rows.contains(where: { checked.contains($0.id) && $0.canPrepare }) { hasPreparedChanges = true }
         // The next refresh can now match selected additions/deletions in their scheduled state.
         preparedStates = Dictionary(selection.changes.map { ($0.id, $0.state) }, uniquingKeysWith: { _, latest in latest })
         rows = []
         checked = Set(selection.changes.map(\.id))
+    }
+
+    func openFile(_ url: URL) {
+        if !NSWorkspace.shared.open(url) {
+            error = MSvnLocalization.text("Could not open \(url.lastPathComponent).")
+        }
     }
 
     func prepareChange(_ change: SVNChangedPath) async {
@@ -96,6 +123,20 @@ struct SVNCommitView: View {
     @State private var focusedPath: String?
     @State private var selectedChangelist: String?
     @State private var filePreview: SVNFilePreview?
+    private enum Prompt {
+        case revert, delete, revision
+        var title: LocalizedStringResource {
+            switch self {
+            case .revert: "Revert Local Changes"
+            case .delete: "Delete"
+            case .revision: "Update to Revision"
+            }
+        }
+    }
+    @State private var prompt = Prompt.revert
+    @State private var promptRow: SVNChangedPath?
+    @State private var showingPrompt = false
+    @State private var revision = "HEAD"
 
     private var changelists: [String] { Set(draft.rows.compactMap(\.changelist)).sorted() }
 
@@ -182,13 +223,10 @@ struct SVNCommitView: View {
 
             Table(visibleRows, selection: $focusedPath) {
                 TableColumn("Include") { row in
-                    Toggle("", isOn: Binding(
-                        get: { draft.checked.contains(row.id) },
-                        set: { if $0 { draft.checked.insert(row.id) } else { draft.checked.remove(row.id) } }
-                    ))
-                    .labelsHidden()
-                    .accessibilityLabel(row.relative(to: draft.operation.folder))
-                    .disabled(!row.canSelect || draft.isBusy)
+                    Toggle("", isOn: $draft.checked.checkbox(for: row.id, isDirectory: row.isDirectory))
+                        .labelsHidden()
+                        .accessibilityLabel(row.relative(to: draft.operation.folder))
+                        .disabled(!row.canSelect || draft.isBusy)
                 }
                 .width(48)
                 TableColumn("Path") { row in
@@ -210,15 +248,11 @@ struct SVNCommitView: View {
                 TableColumn("Operation") { row in
                     if row.canPrepare {
                         if row.state == MSvnPathUnversioned {
-                            Text(row.isDirectory ? "Select to Add Directory" : "Select to Add")
-                                .foregroundStyle(.secondary)
-                                .help(row.isDirectory ? "Directories and their children can be selected separately." : "Commit will add the file and any required parent directories.")
-                                .contextMenu {
-                                    Button(row.isDirectory ? "Add This Directory Now" : "Add File Now") {
-                                        Task { await draft.prepareChange(row) }
-                                    }
-                                    .disabled(draft.isBusy)
-                                }
+                            Button(row.isDirectory ? "Add This Directory Now" : "Add File Now") {
+                                Task { await draft.prepareChange(row) }
+                            }
+                            .disabled(draft.isBusy)
+                            .help(row.isDirectory ? "Directories and their children can be selected separately." : "Commit will add the file and any required parent directories.")
                         } else {
                             Button("Mark for Deletion") { Task { await draft.prepareChange(row) } }
                                 .disabled(draft.isBusy)
@@ -239,11 +273,8 @@ struct SVNCommitView: View {
                 .width(115)
             }
             .contextMenu(forSelectionType: String.self) { paths in
-                if let file = contentPreview(from: paths) {
-                    Button("View File Contents") { filePreview = file }
-                }
-                if let row = previewRow(from: paths) {
-                    Button(row.state == MSvnPathConflicted ? "Merge Conflict" : "View Diff") { showDiff(row) }
+                if !draft.isBusy, paths.count == 1, let path = paths.first, let row = visibleRows.first(where: { $0.id == path }) {
+                    rowMenu(row)
                 }
             } primaryAction: { paths in
                 openPreview(for: paths)
@@ -315,6 +346,106 @@ struct SVNCommitView: View {
             if let selectedChangelist, !current.contains(selectedChangelist) { self.selectedChangelist = nil }
         }
         .svnFilePreview($filePreview)
+        .alert(MSvnWindowTitle.make(language.text(prompt.title)), isPresented: $showingPrompt, presenting: promptRow) { row in
+            switch prompt {
+            case .revert:
+                Button("Revert", role: .destructive) { perform(.revert, on: row) }
+            case .delete:
+                Button("Delete", role: .destructive) { perform(.delete, on: row) }
+            case .revision:
+                TextField("Revision Number or HEAD", text: $revision)
+                Button("Update") {
+                    if let number = svnHistoryRevision(revision) { perform(.update(number), on: row) }
+                }
+                .disabled(svnHistoryRevision(revision) == nil)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { row in
+            switch prompt {
+            case .revert: Text("Revert local changes to \(row.relative(to: draft.operation.folder))? Existing file contents will be backed up.")
+            case .delete: Text("Delete \(row.relative(to: draft.operation.folder))? Existing items go to the Trash, including folder contents. Versioned items are scheduled for deletion.")
+            case .revision: Text(verbatim: row.path)
+            }
+        }
+    }
+
+    @ViewBuilder private func rowMenu(_ row: SVNChangedPath) -> some View {
+        let exists = SVNWorkingCopyDirectory.target(row.url) != nil
+        if !row.isDirectory {
+            if let preview = SVNFilePreview(change: row, in: draft.operation.folder) {
+                Button("View File Contents") { filePreview = preview }
+            }
+            if row.canOpenMergePreview {
+                Button(row.state == MSvnPathConflicted ? "Merge Conflict" : "View Diff") { showDiff(row) }
+            }
+            Divider()
+            Button("Revert") { ask(.revert, for: row) }
+                .disabled(!row.canUpdateFromCommit && row.state != MSvnPathAdded)
+        }
+        Button("Export…") { chooseExport(for: row) }
+            .disabled(!exists && ![MSvnPathDeleted, MSvnPathMissing].contains(row.state))
+        Button("Update") { perform(.update(-1), on: row) }.disabled(!row.canUpdateFromCommit)
+        if !row.isDirectory {
+            Button("Update to Revision…") { ask(.revision, for: row) }.disabled(!row.canUpdateFromCommit)
+        }
+        Divider()
+        if !row.isDirectory {
+            Button("Open File") { draft.openFile(row.url) }.disabled(!exists)
+        }
+        Button("Show in Finder") {
+            if exists {
+                NSWorkspace.shared.activateFileViewerSelecting([row.url])
+            } else {
+                var parent = row.url.deletingLastPathComponent()
+                while SVNWorkingCopyDirectory.target(parent) == nil && parent.pathComponents.count > 1 {
+                    parent.deleteLastPathComponent()
+                }
+                NSWorkspace.shared.open(parent)
+            }
+        }
+        Button("Delete") { ask(.delete, for: row) }
+            .disabled(row.url.pathComponents == draft.root.pathComponents || (!exists && row.state != MSvnPathMissing))
+        if !row.isDirectory {
+            Button("Copy Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(row.path, forType: .string)
+            }
+        }
+    }
+
+    private func perform(_ action: SVNCommitRowAction, on row: SVNChangedPath) {
+        Task { await draft.perform(action, on: row) }
+    }
+
+    private func ask(_ action: Prompt, for row: SVNChangedPath) {
+        prompt = action
+        promptRow = row
+        revision = "HEAD"
+        showingPrompt = true
+    }
+
+    private func chooseExport(for row: SVNChangedPath) {
+        let picker: NSSavePanel
+        if row.isDirectory {
+            let directory = NSOpenPanel()
+            directory.canChooseDirectories = true
+            directory.canChooseFiles = false
+            directory.message = language.text("Choose the folder in which to export \(row.url.lastPathComponent).")
+            picker = directory
+        } else {
+            picker = NSSavePanel()
+            picker.nameFieldStringValue = row.url.lastPathComponent
+        }
+        picker.title = MSvnWindowTitle.make(language.text("Export"))
+        picker.prompt = language.text("Export")
+        picker.canCreateDirectories = true
+        guard picker.runModal() == .OK, let url = picker.url else { return }
+        Task {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let destination = row.isDirectory ? url.appending(component: row.url.lastPathComponent) : url
+            await draft.perform(.export(destination), on: row)
+        }
     }
 
     private func check(_ rows: [SVNChangedPath]) {

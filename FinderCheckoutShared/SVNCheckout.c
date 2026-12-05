@@ -74,6 +74,7 @@ static const char *loadError = "Install Homebrew Subversion (brew install subver
     X(svn_client_get_repos_root) \
     X(svn_client_url_from_path2) \
     X(svn_client_update4) \
+    X(svn_client_export5) \
     X(svn_client_commit6) \
     X(svn_client_status6) \
     X(svn_client_revert4) \
@@ -1363,15 +1364,19 @@ static svn_error_t *runAdvancedTool(MSvnToolCommand command, const char *target,
 
     switch (command.kind) {
         case MSvnToolUpdateRevision: {
-            const char *url = NULL;
-            svn_error_t *error = library_svn_client_url_from_path2(&url, target, context, pool, pool);
-            if (error) return error;
-            if (!url) return library_svn_error_create(SVN_ERR_WC_PATH_NOT_FOUND, NULL, "This folder is no longer versioned.");
-            struct ToolInfo info = {0};
-            error = toolInfo(&info, url, &last, context, pool);
-            if (error) return error;
-            if (info.kind != svn_node_dir) {
-                return library_svn_error_create(SVN_ERR_FS_NOT_DIRECTORY, NULL, "The requested revision does not contain this directory.");
+            svn_error_t *error = NULL;
+            if (last.kind == svn_opt_revision_number) {
+                const char *url = NULL;
+                svn_node_kind_t kind;
+                struct ToolInfo info = {0};
+                error = library_svn_client_url_from_path2(&url, target, context, pool, pool);
+                if (error) return error;
+                if (!url) return library_svn_error_create(SVN_ERR_WC_PATH_NOT_FOUND, NULL, "This item is no longer versioned.");
+                error = library_svn_wc_read_kind2(&kind, context->wc_ctx, target, TRUE, FALSE, pool);
+                if (!error) error = toolInfo(&info, url, &last, context, pool);
+                if (error) return error;
+                if (kind != info.kind || info.kind == svn_node_none)
+                    return library_svn_error_create(SVN_ERR_NODE_UNEXPECTED_KIND, NULL, "The requested revision does not contain this item with the same node kind.");
             }
             apr_array_header_t *revisions = NULL;
             error = library_svn_client_update4(&revisions, paths, &last, svn_depth_unknown,
@@ -1494,6 +1499,25 @@ MSvnOperationResult MSvnExecuteTool(MSvnToolCommand command, MSvnAuthentication 
     library_apr_pool_destroy(pool);
 #endif
     return result;
+}
+
+int MSvnExportBaseDirectory(const char *path, const char *destination, char *message, size_t messageSize) {
+    if (!loadLibrary(message, messageSize)) return -1;
+#if __has_include(<subversion-1/svn_client.h>) && __has_include(<apr.h>)
+    apr_pool_t *pool = library_svn_pool_create_ex(NULL, NULL);
+    svn_client_ctx_t *context = NULL;
+    const svn_opt_revision_t revision = {.kind = svn_opt_revision_base};
+    svn_error_t *error = createContext(&context, pool);
+    if (!error) error = library_svn_client_export5(NULL, library_svn_dirent_canonicalize(path, pool),
+        library_svn_dirent_canonicalize(destination, pool), &revision, &revision, FALSE, TRUE, FALSE,
+        svn_depth_infinity, NULL, context, pool);
+    int result = error ? -1 : 0;
+    if (error) reportError(error, message, messageSize);
+    library_apr_pool_destroy(pool);
+    return result;
+#else
+    return -1;
+#endif
 }
 
 int MSvnReadRepositoryLock(const char *path, const char *address, MSvnAuthentication authentication,

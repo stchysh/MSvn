@@ -95,7 +95,7 @@ nonisolated enum SVNTrash {
         return .init(moved: moved, skipped: skipped, error: error)
     }
 
-    private static func contentsOfDirectory(_ folder: URL, device: dev_t) -> SVNTrashItem.Contents? {
+    static func contentsOfDirectory(_ folder: URL, device: dev_t) -> SVNTrashItem.Contents? {
         var succeeded = true
         guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isSymbolicLinkKey],
             errorHandler: { _, _ in
@@ -199,12 +199,10 @@ struct SVNTrashView: View {
             }
             Table(model.items, selection: $selectedPath) {
                 TableColumn("Remove") { item in
-                    Toggle("", isOn: Binding(get: { model.checked.contains(item.id) }, set: { include in
-                        if include { model.checked.insert(item.id) } else { model.checked.remove(item.id) }
-                    }))
-                    .labelsHidden()
-                    .accessibilityLabel(item.relative(to: model.folder))
-                    .disabled(model.busy)
+                    Toggle("", isOn: $model.checked.checkbox(for: item.id, isDirectory: item.directory))
+                        .labelsHidden()
+                        .accessibilityLabel(item.relative(to: model.folder))
+                        .disabled(model.busy)
                 }
                 .width(54)
                 TableColumn("Path") { item in Text(item.relative(to: model.folder)).lineLimit(1).truncationMode(.middle).help(item.id) }

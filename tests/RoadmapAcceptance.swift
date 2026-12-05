@@ -54,6 +54,7 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
                 try testFinderLanguage(fixture)
                 try await testMenus(fixture)
                 try await testCommitAddress(fixture, remote: remote)
+                try await testCommitRowActions(fixture, repository: repository)
                 try await testAdd(fixture)
                 try await SVNWorker.runThrowing { try Self.testIgnoreTrackedDirectory(fixture.appending(path: "ignore-copy")) }
                 try await SVNWorker.runThrowing { try Self.testOutOfDateCommit(fixture.appending(path: "stale-copy")) }
@@ -439,6 +440,9 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
               let request = FinderSVNRequest(link: link) else { throw Self.problem("Add file menu is unavailable") }
         try Self.require(request.folder.pathComponents == other.pathComponents, "Add routes to the exact selected file")
 
+        let directory = root.appending(path: "docs/新目录")
+        let sibling = root.appending(path: "docs/新目录-backup", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: false)
         let operation = WorkingCopyOperation(folder: root, selection: nil)
         let rows = try await SVNWorker.runThrowing { try operation.changes().get() }
         let newPaths = Set(rows.filter { $0.state == MSvnPathUnversioned }.map { $0.relative(to: root) })
@@ -448,6 +452,19 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
         try Self.require(!newPaths.contains { $0.hasSuffix(".DS_Store") || $0.hasSuffix(".msvn-cache")
             || $0.contains("/cache-dir") || $0.hasPrefix("docs/direct-only") || $0.contains("/another-copy") },
             "Expansion excludes default and inherited ignores and nested working copies")
+
+        @Bindable var tree = SVNAddModel(target: root, root: root, recursive: true) { _ in
+            throw Self.problem("Toggling Add selection should never write the working copy")
+        }
+        await tree.refresh()
+        let remaining = tree.checked.filter { $0 != directory.path && !$0.hasPrefix(directory.path + "/") }
+        try Self.require(tree.checked.contains(directory.path) && tree.checked.contains(selected.path)
+                         && remaining.contains(sibling.path), "Add initially checks directories and their children")
+        $tree.checked.checkbox(for: directory.path, isDirectory: true).wrappedValue = false
+        try Self.require(tree.checked == remaining, "Unchecking Add clears descendants while preserving a similarly named sibling")
+        $tree.checked.checkbox(for: selected.path, isDirectory: false).wrappedValue = true
+        try Self.require(tree.checked == remaining.union([selected.path]), "An individual Add file can be checked again")
+
         guard let chosen = rows.first(where: { $0.path == selected.path }) else { throw Self.problem("Deep file missing") }
         try await SVNWorker.runThrowing {
             let repository = try SVNRepositoryLocation.readURLs(from: root).root
@@ -579,6 +596,59 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
         throw Self.problem("Timed out waiting for \(Content.self) in \(title)")
     }
 
+    private func testCommitRowActions(_ fixture: URL, repository: URL) async throws {
+        let folder = fixture.appending(path: "commit-row-actions", directoryHint: .isDirectory)
+        try Self.runSystem("/usr/bin/env", ["svn", "checkout", "-q", repository.appending(path: "trunk").absoluteString, folder.path])
+        let file = folder.appending(path: "one.txt")
+        let missing = folder.appending(path: "clean.txt")
+        let untracked = folder.appending(path: "untracked-file")
+        let original = try Data(contentsOf: file)
+        let missingBase = try Data(contentsOf: missing)
+        let edited = Data("local content from the commit form\n".utf8)
+        try edited.write(to: file)
+        try edited.write(to: untracked)
+        try FileManager.default.removeItem(at: missing)
+        try Self.runSystem("/usr/bin/env", ["svn", "propset", "fixture:row-actions", "yes", folder.path])
+        let request = FinderSVNRequest(action: .commit, folder: folder, workingCopyRoot: folder)
+        service.application(NSApp, open: [request.link!])
+        let view = try await waitForOperationView(SVNCommitView.self, title: windowTitle("SVN Commit")) {
+            !$0.draft.isBusy && $0.draft.rows.contains(where: { $0.path == file.path })
+        }
+        defer { view.finish(nil) }
+        let draft = view.draft
+        draft.message = "Preserve this commit message"
+        func act(_ action: SVNCommitRowAction, _ url: URL) async throws {
+            guard let row = draft.rows.first(where: { $0.path == url.path }) else { throw Self.problem("Missing row: \(url.path)") }
+            await draft.perform(action, on: row)
+            if let error = draft.error { throw Self.problem(error) }
+        }
+        let export = fixture.appending(path: "exported-file")
+        try original.write(to: export)
+        try await act(.export(export), file)
+        try Self.require(try Data(contentsOf: export) == edited, "Export replaces a chosen file with the local bytes")
+        try await act(.export(export), missing)
+        try Self.require(try Data(contentsOf: export) == missingBase, "Missing file exports its SVN base")
+        let tree = fixture.appending(path: "exported-directory")
+        try await act(.export(tree), folder)
+        try Self.require(try Data(contentsOf: tree.appending(path: file.lastPathComponent)) == edited
+                         && !FileManager.default.fileExists(atPath: tree.appending(path: ".svn").path)
+                         && !FileManager.default.fileExists(atPath: tree.appending(path: "untracked-file").path),
+                         "Directory export includes local edits and omits SVN metadata and unversioned files")
+        let head = MSvnWorkingBaseRevision(folder.path)
+        try await act(.update(1), file)
+        try Self.require(MSvnWorkingBaseRevision(file.path) == 1 && MSvnWorkingBaseRevision(folder.path) == head,
+                         "Updating a single file to a revision preserves its parent revision")
+        try await act(.update(-1), file)
+        try Self.require(MSvnWorkingBaseRevision(file.path) == head, "The file updates to HEAD")
+        try await act(.revert, file)
+        try Self.require(try Data(contentsOf: file) == original && !draft.rows.contains(where: { $0.path == file.path }),
+                         "Reverting one file refreshes the commit list")
+        try await act(.delete, missing)
+        try Self.require(draft.rows.contains { $0.path == missing.path && $0.state == MSvnPathDeleted }
+                         && draft.message == "Preserve this commit message", "Delete schedules the missing file and preserves the draft")
+        print("PASS Commit row actions: file and directory export, selected revisions, revert, delete and draft preservation")
+    }
+
     private func testUpdateBeforeCommit(_ fixture: URL) async throws {
         let folder = fixture.appending(path: "stale-copy", directoryHint: .isDirectory)
         let urls = try SVNRepositoryLocation.readURLs(from: folder)
@@ -629,6 +699,12 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
         let view = try await form()
         try Self.require(view.draft.updateNotice?.contains("r4") == true && MSvnWorkingBaseRevision(folder.path) == 4
                          && (try head()) == "4", "Update reopens a refreshed form before writing to the repository")
+
+        @Bindable var draft = view.draft
+        try Self.require(draft.checked.isSuperset(of: [folder.path, unchecked.path]),
+                         "Commit initially checks a modified directory and a versioned descendant")
+        $draft.checked.checkbox(for: folder.path, isDirectory: true).wrappedValue = false
+        try Self.require(draft.checked.isEmpty, "Unchecking the root directory clears its Commit descendants")
 
         try command("svnmucc", ["-m", "Unrelated change", "mkdir", urls.root.appending(path: "unrelated").absoluteString])
         let stale = await view.draft.operation.outOfDatePath(repository: urls.root)

@@ -80,6 +80,7 @@ int MSvnDownloadRepositoryFile(const char *url, long peg, long revision, const c
                                 MSvnAuthentication authentication, MSvnReadCancellation cancellation,
                                 char *message, size_t messageSize);
 int MSvnDownloadBaseFile(const char *path, const char *destination, char *message, size_t messageSize);
+int MSvnExportBaseDirectory(const char *path, const char *destination, char *message, size_t messageSize);
 int MSvnReadBlame(const char *url, long peg, long revision, MSvnAuthentication authentication,
                   MSvnReadCancellation cancellation,
                   int (*receive)(void *, int64_t, long, const char *, const char *, size_t), void *baton,
