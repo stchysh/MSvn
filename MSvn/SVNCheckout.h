@@ -113,7 +113,8 @@ int MSvnExpandedWorkingStatusRead(const char *path, int recursive,
 int MSvnHasRevertibleChanges(const char *path);
 int MSvnClaimWorkingWrite(const char *lockPath);
 int MSvnWorkingWriteIsActive(const char *lockPath);
-int MSvnWorkingRevert(const char *path, MSvnPathState expected, int recursive, char *message, size_t messageSize);
+int MSvnWorkingRevert(const char *path, MSvnPathState expected, int recursive, int metadataOnly,
+                      char *message, size_t messageSize);
 typedef struct {
     int recoverStatus;
     int fixTimestamps;

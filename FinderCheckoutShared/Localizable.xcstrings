@@ -183,6 +183,17 @@
         }
       }
     },
+    "A file or symbolic link occupies the directory path. Move it before restoring the directory.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目录路径被文件或符号链接占用。请先将其移走，再恢复目录。"
+          }
+        }
+      }
+    },
     "A pending item is out of date. Update this folder, then review your changes in the commit window.": {
       "extractionState": "manual",
       "localizations": {
@@ -2188,6 +2199,17 @@
         }
       }
     },
+    "Directory revision r%@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目录版本 r%@"
+          }
+        }
+      }
+    },
     "Directory Properties…": {
       "extractionState": "manual",
       "localizations": {
@@ -3709,6 +3731,17 @@
         }
       }
     },
+    "No Working Copy Changes": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作副本没有改动"
+          }
+        }
+      }
+    },
     "No Matching Changes": {
       "extractionState": "manual",
       "localizations": {
@@ -4530,6 +4563,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "请解决列表中的冲突后再提交。"
+          }
+        }
+      }
+    },
+    "Restore %@ and its missing files from the working copy’s base revision? Files still on disk will be kept.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从工作副本的基线版本恢复“%@”及其中缺失的文件？仍在磁盘上的文件会保留。"
+          }
+        }
+      }
+    },
+    "Restore Directory": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复目录"
+          }
+        }
+      }
+    },
+    "Restore Directory…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复目录…"
+          }
+        }
+      }
+    },
+    "Restored directory %@.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已恢复目录“%@”。"
           }
         }
       }

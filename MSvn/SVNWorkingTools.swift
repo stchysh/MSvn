@@ -42,16 +42,44 @@ nonisolated enum SVNWorkingTools {
         }
 
         for row in targets {
-            var message = [CChar](repeating: 0, count: 2048)
-            if MSvnWorkingRevert(row.id, row.change.state, recursive(row) ? 1 : 0, &message, message.count) != 0 {
-                let error = SVNLocalMetadata.failure(message).message
-                throw CheckoutRequest.Failure(message: [error, backup?.path].compactMap { $0 }.joined(separator: "\n"))
+            do {
+                try revertPath(row)
+            } catch let failure as CheckoutRequest.Failure {
+                throw CheckoutRequest.Failure(message: [failure.message, backup?.path].compactMap { $0 }.joined(separator: "\n"))
             }
         }
         if let backup {
             return MSvnLocalization.text("Revert complete. Backup location: \(backup.path(percentEncoded: false))")
         }
         return MSvnLocalization.text("Selected changes reverted.")
+    }
+
+    static func restoreDirectory(_ change: SVNChangedPath, root: URL) throws -> String {
+        guard change.canRestoreDirectory else {
+            throw CheckoutRequest.Failure(message: MSvnLocalization.text("The selected items have changed. Refresh and try again."))
+        }
+        let status = try change.currentStatus(in: root)
+        if SVNTrashItem.Identity(change.url) != nil {
+            guard SVNWorkingCopyDirectory.target(change.url)?.isDirectory == true else {
+                throw CheckoutRequest.Failure(message: MSvnLocalization.text("A file or symbolic link occupies the directory path. Move it before restoring the directory."))
+            }
+            // Undo a keep-local deletion without replacing modified files with their base contents.
+            try revertPath(status, metadataOnly: true)
+            let missing = try SVNWorkingStatus.read(change.url, recursive: true).filter {
+                !$0.external && $0.change.state == MSvnPathMissing
+            }
+            if !missing.isEmpty { _ = try revert(missing, root: root) }
+        } else {
+            _ = try revert([status], root: root)
+        }
+        return MSvnLocalization.text("Restored directory \(change.url.lastPathComponent).")
+    }
+
+    private static func revertPath(_ row: SVNWorkingStatus, metadataOnly: Bool = false) throws {
+        var message = [CChar](repeating: 0, count: 2048)
+        let result = MSvnWorkingRevert(row.id, row.change.state, recursive(row) ? 1 : 0, metadataOnly ? 1 : 0,
+                                      &message, message.count)
+        guard result == 0 else { throw SVNLocalMetadata.failure(message) }
     }
 
     static func recursive(_ row: SVNWorkingStatus) -> Bool {
@@ -67,6 +95,7 @@ nonisolated enum SVNWorkingTools {
     let root: URL
     let recursive: Bool
     let action: FinderSVNRequest.Action
+    let showsSummary: Bool
     private let checkRemote: () async throws -> [SVNWorkingStatus]
     private let write: Write
     private(set) var local: [SVNWorkingStatus] = []
@@ -76,19 +105,27 @@ nonisolated enum SVNWorkingTools {
     private(set) var busy = false
     private(set) var error: String?
     private(set) var message: String?
+    private(set) var repositoryAddress: URL?
+    private(set) var directoryRevision: Int?
+    private var needsRefresh = false
 
-    init(target: URL, root: URL, recursive: Bool, action: FinderSVNRequest.Action,
+    init(target: URL, root: URL, recursive: Bool, action: FinderSVNRequest.Action, showsSummary: Bool = false,
          checkRemote: @escaping () async throws -> [SVNWorkingStatus], write: @escaping Write) {
         self.target = target
         self.root = root
         self.recursive = recursive
         self.action = action
+        self.showsSummary = showsSummary
         self.checkRemote = checkRemote
         self.write = write
     }
 
-    func refresh() async {
-        await perform {
+    func refresh(keepingFeedback: Bool = false) async {
+        guard !busy else {
+            needsRefresh = true
+            return
+        }
+        await perform(keepingFeedback: keepingFeedback) {
             remoteStale = hasRemote
             try await loadLocal()
         }
@@ -118,18 +155,32 @@ nonisolated enum SVNWorkingTools {
     }
 
     private func loadLocal() async throws {
-        let rows = try await SVNWorker.runThrowing { [target, recursive] in
-            try SVNWorkingStatus.read(target, recursive: recursive)
+        let (rows, address, revision) = try await SVNWorker.runThrowing { [target, recursive, showsSummary] in
+            let rows = try SVNWorkingStatus.read(target, recursive: recursive)
+            guard showsSummary else { return (rows, nil as URL?, nil as Int?) }
+            let address = try? SVNRepositoryLocation.readURLs(from: target).address
+            let revision = MSvnWorkingBaseRevision(target.path(percentEncoded: false))
+            return (rows, address, revision >= 0 ? revision : nil)
         }
         local = rows.filter { !$0.external && ($0.change.state != MSvnPathClean || remote[$0.id] != nil) }
+        repositoryAddress = address
+        directoryRevision = revision
     }
 
-    private func perform(_ body: () async throws -> Void) async {
+    private func perform(keepingFeedback: Bool = false, _ body: () async throws -> Void) async {
         guard !busy else { return }
         busy = true
-        error = nil
-        message = nil
-        defer { busy = false }
+        if !keepingFeedback {
+            error = nil
+            message = nil
+        }
+        defer {
+            busy = false
+            if needsRefresh {
+                needsRefresh = false
+                Task { await refresh(keepingFeedback: true) }
+            }
+        }
         do { try await body() }
         catch is CancellationError {}
         catch let failure as CheckoutRequest.Failure { error = failure.message }
@@ -142,7 +193,7 @@ struct SVNWorkingToolsView: View {
 
     let model: SVNWorkingToolsModel
     let openTool: (FinderSVNRequest.Action, URL) -> Void
-    let close: () -> Void
+    var close: (() -> Void)? = nil
     @State private var selection: Set<String> = []
     @State private var checked: Set<String> = []
     @State private var query = ""
@@ -167,6 +218,20 @@ struct SVNWorkingToolsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             SVNMetadataPath(url: model.target)
+            if model.showsSummary {
+                HStack {
+                    if let address = model.repositoryAddress {
+                        Text(address.absoluteString)
+                            .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                    }
+                    Spacer()
+                    if let revision = model.directoryRevision {
+                        Text("Directory revision r\(String(revision))")
+                    }
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            }
             controls
             table
             actions
@@ -176,10 +241,12 @@ struct SVNWorkingToolsView: View {
             if let message = model.message {
                 Label(message, systemImage: "checkmark.circle").textSelection(.enabled)
             }
-            HStack {
-                if model.busy { ProgressView().controlSize(.small) }
-                Spacer()
-                Button("Close", action: close).keyboardShortcut(.cancelAction).disabled(model.busy)
+            if let close {
+                HStack {
+                    if model.busy { ProgressView().controlSize(.small) }
+                    Spacer()
+                    Button("Close", action: close).keyboardShortcut(.cancelAction).disabled(model.busy)
+                }
             }
         }
         .padding(16)
@@ -187,7 +254,7 @@ struct SVNWorkingToolsView: View {
         .task { await model.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .svnWorkingCopyChanged)) { change in
             guard let root = change.object as? URL, root.pathComponents == model.root.pathComponents else { return }
-            Task { await model.refresh() }
+            Task { await model.refresh(keepingFeedback: true) }
         }
         .alert(MSvnWindowTitle.make(language.text("Revert Local Changes")), isPresented: $confirm) {
             Button("Revert Selected", role: .destructive) {
@@ -222,7 +289,10 @@ struct SVNWorkingToolsView: View {
                 Toggle("Ignored Items", isOn: $ignored)
                 Button("Check Repository") { Task { await model.checkRepository() } }.disabled(model.busy)
             }
-            Button("Refresh") { Task { await model.refresh() } }.disabled(model.busy).help("F5")
+            Button("Refresh") { Task { await model.refresh() } }
+                .disabled(model.busy)
+                .help("F5")
+                .keyboardShortcut(KeyEquivalent(Character(UnicodeScalar(NSF5FunctionKey)!)), modifiers: [])
         }
     }
 
@@ -237,10 +307,20 @@ struct SVNWorkingToolsView: View {
                 }
                 .width(54)
             }
-            TableColumn("Path") { row in Text(relative(row)).lineLimit(1).truncationMode(.middle).help(row.id) }
+            TableColumn("Path") { row in
+                HStack(spacing: 6) {
+                    if model.showsSummary {
+                        Image(systemName: row.change.isDirectory ? "folder" : "doc")
+                            .foregroundStyle(.secondary)
+                            .accessibilityHidden(true)
+                    }
+                    Text(relative(row)).lineLimit(1).truncationMode(.middle).help(row.id)
+                }
+            }
             TableColumn("Local Status") { row in
                 Text(row.propertyChanged && !row.textChanged && row.change.state == MSvnPathModified
                      ? language.text("Properties Modified") : label(row.change.state))
+                    .foregroundStyle(row.change.state == MSvnPathConflicted ? Color.red : Color.primary)
             }
             .width(min: 100, ideal: 125)
             TableColumn(model.remoteStale ? "Remote (Stale)" : "Remote") { row in
@@ -255,16 +335,50 @@ struct SVNWorkingToolsView: View {
                 if let preview = SVNFilePreview(change: item, in: model.root) {
                     Button("View File Contents") { filePreview = preview }
                 }
-                if item.canPreview { Button("View Diff") { diff = item } }
+                if item.canOpenMergePreview { Button("View Diff") { diff = item } }
+                if model.showsSummary { workspaceRowActions(row, item: item) }
             }
         } primaryAction: { ids in
             guard let row = only(ids), !model.busy else { return }
             let item = change(row)
             if let preview = SVNFilePreview(change: item, in: model.root) { filePreview = preview }
-            else if item.canPreview { diff = item }
         }
         .overlay {
-            if rows.isEmpty && !model.busy { Text("No Matching Changes").foregroundStyle(.secondary) }
+            if rows.isEmpty {
+                if model.busy && model.showsSummary {
+                    ProgressView("Reading status…")
+                } else if !model.busy && model.error == nil {
+                    if model.showsSummary && query.isEmpty && status == nil
+                        && model.local.allSatisfy({ $0.change.state == MSvnPathIgnored }) {
+                        ContentUnavailableView("No Working Copy Changes", systemImage: "checkmark.circle")
+                            .allowsHitTesting(false)
+                    } else {
+                        Text("No Matching Changes").foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func workspaceRowActions(_ row: SVNWorkingStatus, item: SVNChangedPath) -> some View {
+        let exists = SVNWorkingCopyDirectory.target(item.url) != nil
+        if exists {
+            if !item.isDirectory && row.hasHistory {
+                Button("View File Log…") { openTool(.fileLog, item.url) }
+            }
+            if item.state == MSvnPathUnversioned {
+                Button("Add to Version Control…") { openTool(.add, item.url) }
+            }
+            if item.isDirectory && row.hasHistory {
+                Button("SVN Log") { openTool(.log, item.url) }
+            }
+            Button("View Available SVN Tools…") { openTool(.availableTools, item.url) }
+            Divider()
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+        }
+        Button("Copy Path") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(item.path, forType: .string)
         }
     }
 
@@ -284,12 +398,13 @@ struct SVNWorkingToolsView: View {
                     if let row = selected.first { openTool(.ignore, URL(filePath: row.id)) }
                 }
                 .disabled(selected.count != 1 || ![MSvnPathUnversioned, MSvnPathIgnored].contains(selected.first?.change.state ?? MSvnPathClean))
-                Button("Commit…") { openTool(.commit, model.target) }
+                if !model.showsSummary { Button("Commit…") { openTool(.commit, model.target) } }
                 if selected.count == 1, let row = selected.first, row.hasHistory, !row.change.isDirectory {
                     Button("Manage Changelist…") { openTool(.changelist, URL(filePath: row.id)) }
                 }
             }
             Spacer()
+            if model.showsSummary && model.busy { ProgressView().controlSize(.small) }
             Text("\(rows.count) items").foregroundStyle(.secondary)
         }
         .disabled(model.busy)

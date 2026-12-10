@@ -1834,7 +1834,8 @@ int MSvnWorkingWriteIsActive(const char *lockPath) {
     return descriptor == -2;
 }
 
-int MSvnWorkingRevert(const char *path, MSvnPathState expected, int recursive, char *message, size_t messageSize) {
+int MSvnWorkingRevert(const char *path, MSvnPathState expected, int recursive, int metadataOnly,
+                      char *message, size_t messageSize) {
     if (!loadLibrary(message, messageSize)) return -1;
 #if __has_include(<subversion-1/svn_client.h>) && __has_include(<apr.h>)
     apr_pool_t *pool = library_svn_pool_create_ex(NULL, NULL);
@@ -1852,7 +1853,7 @@ int MSvnWorkingRevert(const char *path, MSvnPathState expected, int recursive, c
         apr_array_header_t *paths = library_apr_array_make(pool, 1, sizeof(const char *));
         *(const char **)library_apr_array_push(paths) = target;
         error = library_svn_client_revert4(paths, recursive ? svn_depth_infinity : svn_depth_empty,
-                                           NULL, FALSE, FALSE, TRUE, context, pool);
+                                           NULL, FALSE, metadataOnly != 0, TRUE, context, pool);
     }
     int result = error ? -1 : 0;
     if (error) reportError(error, message, messageSize);

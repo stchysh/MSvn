@@ -62,12 +62,14 @@ svn --config-dir "$config" -q checkout "$paginationURL/trunk" "$fixture/paginati
 
 addURL="file://${fixture// /%20}/add-repo"
 addCopy="$fixture/add-copy"
+printf 'export const name: string = "地图";\n' > "$fixture/MapActor.ts"
 printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAN0lEQVR4nO3OQQ0AMAgEMIShCcUTMxccjyYV0Op5p1R8ICQkJJQeCAkJCaUHQkJCQumBkJDQsg9suSSILk8aawAAAABJRU5ErkJggg==' | /usr/bin/base64 -D > "$fixture/preview.png"
 svnadmin create "$fixture/add-repo"
 svnmucc --config-dir "$config" -m 'Add fixture' \
     mkdir "$addURL/main" mkdir "$addURL/main/docs" \
     put "$fixture/second" "$addURL/main/tracked.txt" \
     put "$fixture/preview.png" "$addURL/main/preview.png" \
+    put "$fixture/MapActor.ts" "$addURL/main/MapActor.ts" \
     propset svn:ignore direct-only "$addURL/main/docs" \
     propset svn:global-ignores $'*.msvn-cache\ncache-dir' "$addURL/main" \
     propset svn:auto-props '*.msvn-text = svn:eol-style=native' "$addURL/main" > /dev/null
@@ -156,6 +158,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>RoadmapAcceptance</string>
 <key>CFBundleIdentifier</key><string>$testIdentifier</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>MSvnLanguagePreferenceDomain</key><string>$languageDomain</string>
 </dict></plist>

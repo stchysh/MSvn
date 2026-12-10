@@ -124,10 +124,11 @@ struct SVNCommitView: View {
     @State private var selectedChangelist: String?
     @State private var filePreview: SVNFilePreview?
     private enum Prompt {
-        case revert, delete, revision
+        case revert, restoreDirectory, delete, revision
         var title: LocalizedStringResource {
             switch self {
             case .revert: "Revert Local Changes"
+            case .restoreDirectory: "Restore Directory"
             case .delete: "Delete"
             case .revision: "Update to Revision"
             }
@@ -246,7 +247,10 @@ struct SVNCommitView: View {
                 }
                 .width(min: 105, ideal: 125, max: 170)
                 TableColumn("Operation") { row in
-                    if row.canPrepare {
+                    if row.canRestoreDirectory {
+                        Button("Restore Directory…") { ask(.restoreDirectory, for: row) }
+                            .disabled(draft.isBusy)
+                    } else if row.canPrepare {
                         if row.state == MSvnPathUnversioned {
                             Button(row.isDirectory ? "Add This Directory Now" : "Add File Now") {
                                 Task { await draft.prepareChange(row) }
@@ -350,6 +354,8 @@ struct SVNCommitView: View {
             switch prompt {
             case .revert:
                 Button("Revert", role: .destructive) { perform(.revert, on: row) }
+            case .restoreDirectory:
+                Button("Restore Directory") { perform(.restoreDirectory, on: row) }
             case .delete:
                 Button("Delete", role: .destructive) { perform(.delete, on: row) }
             case .revision:
@@ -363,6 +369,8 @@ struct SVNCommitView: View {
         } message: { row in
             switch prompt {
             case .revert: Text("Revert local changes to \(row.relative(to: draft.operation.folder))? Existing file contents will be backed up.")
+            case .restoreDirectory:
+                Text("Restore \(row.relative(to: draft.operation.folder)) and its missing files from the working copy’s base revision? Files still on disk will be kept.")
             case .delete: Text("Delete \(row.relative(to: draft.operation.folder))? Existing items go to the Trash, including folder contents. Versioned items are scheduled for deletion.")
             case .revision: Text(verbatim: row.path)
             }
@@ -381,6 +389,9 @@ struct SVNCommitView: View {
             Divider()
             Button("Revert") { ask(.revert, for: row) }
                 .disabled(!row.canUpdateFromCommit && row.state != MSvnPathAdded)
+        }
+        if row.canRestoreDirectory {
+            Button("Restore Directory…") { ask(.restoreDirectory, for: row) }
         }
         Button("Export…") { chooseExport(for: row) }
             .disabled(!exists && ![MSvnPathDeleted, MSvnPathMissing].contains(row.state))

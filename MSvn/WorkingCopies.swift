@@ -82,14 +82,19 @@ final class WorkingCopies: NSObject {
         recent.first.flatMap { reopenBookmark($0, options: [.withSecurityScope, .withoutUI, .withoutMounting]) }
     }
 
+    // Scene restoration can provide the path without its original security scope.
+    func startReadAccess(to folder: URL) -> URL? {
+        if folder.startAccessingSecurityScopedResource() { return folder }
+        let path = folder.standardizedFileURL.pathComponents
+        guard let entry = recent.first(where: { URL(filePath: $0.path).standardizedFileURL.pathComponents == path }),
+              let url = resolve(entry, options: [.withSecurityScope, .withoutUI, .withoutMounting])?.url,
+              url.standardizedFileURL.pathComponents == path,
+              url.startAccessingSecurityScopedResource() else { return nil }
+        return url
+    }
+
     private func reopenBookmark(_ entry: RecentEntry, options: URL.BookmarkResolutionOptions = .withSecurityScope) -> URL? {
-        var isStale = false
-        guard let url = try? URL(
-            resolvingBookmarkData: entry.bookmark,
-            options: options,
-            relativeTo: nil,
-            bookmarkDataIsStale: &isStale
-        ), url.startAccessingSecurityScopedResource() else { return nil }
+        guard let (url, isStale) = resolve(entry, options: options), url.startAccessingSecurityScopedResource() else { return nil }
         defer { url.stopAccessingSecurityScopedResource() }
 
         guard SVNWorkingCopyDirectory.isRoot(url) else { return nil }
@@ -99,6 +104,17 @@ final class WorkingCopies: NSObject {
             addRecent(entry)
         }
         return url
+    }
+
+    private func resolve(_ entry: RecentEntry, options: URL.BookmarkResolutionOptions) -> (url: URL, isStale: Bool)? {
+        var isStale = false
+        guard let url = try? URL(
+            resolvingBookmarkData: entry.bookmark,
+            options: options,
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) else { return nil }
+        return (url, isStale)
     }
 
     @objc func clearRecent() {

@@ -94,8 +94,11 @@ nonisolated struct SVNFilePreview: Identifiable, Sendable {
     }
 
     private static func read(_ file: SVNPreviewFile) throws -> Content {
+        // macOS assigns MPEG transport stream types to these TypeScript extensions.
+        let tryTextFirst = ["ts", "mts"].contains(file.url.pathExtension.lowercased())
         if let type = try? file.url.resourceValues(forKeys: [.contentTypeKey]).contentType,
-           type.conforms(to: .image) || type.conforms(to: .pdf) || type.conforms(to: .audiovisualContent) {
+           type.conforms(to: .image) || type.conforms(to: .pdf)
+            || (type.conforms(to: .audiovisualContent) && !tryTextFirst) {
             return .quickLook(file)
         }
         let handle = try FileHandle(forReadingFrom: file.url)

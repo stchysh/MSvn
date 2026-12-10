@@ -35,7 +35,7 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
             quitWhenIdle = true
             let requests = initialFinderRequests
             initialFinderRequests.removeAll()
-            requests.forEach(handleFinderRequest)
+            requests.forEach { handleFinderRequest($0) }
         } else {
             finderIntegration.refresh()
             Task { @MainActor in
@@ -52,7 +52,7 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         let requests = urls.compactMap(FinderSVNRequest.init(link:))
         if finishedLaunching {
-            requests.forEach(handleFinderRequest)
+            requests.forEach { handleFinderRequest($0) }
         } else {
             initialFinderRequests.append(contentsOf: requests)
         }
@@ -96,9 +96,22 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
         perform { await self.checkOut(to: nil) }
     }
 
-    private func handleFinderRequest(_ request: FinderSVNRequest) {
+    func openWorkspaceTool(_ action: FinderSVNRequest.Action, at target: URL, in folder: URL) {
+        let root = folder.resolvingSymlinksInPath()
+        handleFinderRequest(.init(action: action, folder: target == folder ? root : target, workingCopyRoot: root), workspace: folder)
+    }
+
+    func workspaceModel(for folder: URL, window: @escaping () -> NSWindow?) -> SVNWorkingToolsModel {
+        let root = folder.resolvingSymlinksInPath()
+        return workingToolsModel(target: root, root: root, recursive: true, action: .changes,
+                                 showsSummary: true, window: window)
+    }
+
+    private func handleFinderRequest(_ request: FinderSVNRequest, workspace: URL? = nil) {
         perform { [self] in
-            switch request.action {
+            let access = workspace.flatMap(workingCopies.startReadAccess)
+            defer { access?.stopAccessingSecurityScopedResource() }
+            return switch request.action {
             case .checkout:
                 await checkOut(to: request.folder, fromFinder: true)
             case .update, .commit:
@@ -161,7 +174,10 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
         guard descriptor != -2 else {
             throw CheckoutRequest.Failure(message: MSvnLocalization.text("This working copy is being written to. Try again after the operation finishes."))
         }
-        defer { if descriptor >= 0 { close(descriptor) } }
+        defer {
+            if descriptor >= 0 { close(descriptor) }
+            NotificationCenter.default.post(name: .svnWorkingCopyChanged, object: root)
+        }
         return try await whileWriting(work)
     }
 
@@ -288,48 +304,45 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
             await panel.present(SVNTrashView(model: model, close: close))
             return .success
         }
-        let model = SVNWorkingToolsModel(target: item.url, root: root, recursive: item.isDirectory, action: request.action,
-            checkRemote: { [weak panel] in
-                guard let panel else { throw CancellationError() }
-                let location = try await SVNWorker.runThrowing { try SVNRepositoryLocation.read(from: item.url) }
-                var localAccess: URL?
-                defer { localAccess?.stopAccessingSecurityScopedResource() }
-                if location.root.isFileURL {
-                    localAccess = self.finderAccess.startAccess(to: location.root, writable: false)
-                    let format = location.root.appending(path: "format", directoryHint: .notDirectory)
-                    if !FileManager.default.isReadableFile(atPath: format.path(percentEncoded: false)) {
-                        localAccess?.stopAccessingSecurityScopedResource()
-                        localAccess = await self.chooseLocalRepository(for: location.root)
-                        guard let localAccess else { throw CancellationError() }
-                        self.rememberFinderFolder(localAccess)
-                    }
-                }
-                return try await SVNWorker.runThrowing {
-                    let auth = SVNAuthentication(repository: location.root) { username, retrying in
-                        await panel.credentials(for: item.url, repository: location.root, username: username, retrying: retrying)
-                    }
-                    do {
-                        let rows = try SVNWorkingStatus.read(item.url, recursive: item.isDirectory, authentication: auth.native)
-                        _ = auth.finishSuccessfulOperation()
-                        return rows
-                    } catch {
-                        if auth.wasCancelled {
-                            throw CheckoutRequest.Failure(message: MSvnLocalization.text("Repository sign-in was canceled. You can check the repository again."))
-                        }
-                        throw error
-                    }
-                }
-            },
-            write: { [weak panel] work in
-                guard let panel else { throw CancellationError() }
-                return try await self.toolWrite(root: root, panel: panel, work: work)
-            })
+        let model = workingToolsModel(target: item.url, root: root, recursive: item.isDirectory, action: request.action,
+                                      window: { [weak panel] in panel })
         panel.isBusy = { model.busy }
         panel.refresh = { Task { await model.refresh() } }
         await panel.present(SVNWorkingToolsView(model: model, openTool: { action, target in
             self.handleFinderRequest(.init(action: action, folder: target, workingCopyRoot: root))
         }, close: close))
         return .success
+    }
+
+    private func workingToolsModel(target: URL, root: URL, recursive: Bool, action: FinderSVNRequest.Action,
+                                   showsSummary: Bool = false, window: @escaping () -> NSWindow?) -> SVNWorkingToolsModel {
+        SVNWorkingToolsModel(target: target, root: root, recursive: recursive, action: action, showsSummary: showsSummary,
+            checkRemote: {
+                let location = try await SVNWorker.runThrowing { try SVNRepositoryLocation.read(from: target) }
+                return try await self.withToolRepository(at: location.root) {
+                    try await SVNWorker.runThrowing {
+                        let auth = SVNAuthentication(repository: location.root) { username, retrying in
+                            let panel = WorkingCopyOperationPanel(title: MSvnLocalization.text("SVN Repository Sign-In"), folder: target)
+                            defer { panel.close() }
+                            return await panel.requestCredentials(for: location.root, suggestedUsername: username, retrying: retrying)
+                        }
+                        do {
+                            let rows = try SVNWorkingStatus.read(target, recursive: recursive, authentication: auth.native)
+                            _ = auth.finishSuccessfulOperation()
+                            return rows
+                        } catch {
+                            if auth.wasCancelled {
+                                throw CheckoutRequest.Failure(message: MSvnLocalization.text("Repository sign-in was canceled. You can check the repository again."))
+                            }
+                            throw error
+                        }
+                    }
+                }
+            },
+            write: { work in
+                guard let window = window() else { throw CancellationError() }
+                return try await self.toolWrite(root: root, panel: window, work: work)
+            })
     }
 
     private func withToolRepository<Value>(at repository: URL, writable: Bool = false,
@@ -633,10 +646,6 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
 
     private func performCommitRowAction(_ action: SVNCommitRowAction, row: SVNChangedPath, root: URL,
                                         repository: URL, session: SVNAuthentication.Session) async throws -> String {
-        func write<T>(_ work: @MainActor () async throws -> T) async throws -> T {
-            defer { NotificationCenter.default.post(name: .svnWorkingCopyChanged, object: root) }
-            return try await whileWriting(root: root, work)
-        }
         switch action {
         case .export(let destination):
             return try await SVNWorker.runThrowing {
@@ -645,17 +654,21 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
                 return MSvnLocalization.text("Exported to \(destination.path(percentEncoded: false))")
             }
         case .revert:
-            return try await write {
+            return try await whileWriting(root: root) {
                 try await SVNWorker.runThrowing {
                     let status = try row.currentStatus(in: root)
                     return try SVNWorkingTools.revert([status], root: root)
                 }
             }
+        case .restoreDirectory:
+            return try await whileWriting(root: root) {
+                try await SVNWorker.runThrowing { try SVNWorkingTools.restoreDirectory(row, root: root) }
+            }
         case .delete:
-            return try await write { try await row.deleteFromCommit(in: root) }
+            return try await whileWriting(root: root) { try await row.deleteFromCommit(in: root) }
         case .update(let revision):
             return try await withToolRepository(at: repository) {
-                try await write {
+                try await whileWriting(root: root) {
                     try await SVNWorker.runThrowing {
                         _ = try row.currentStatus(in: root)
                         let auth = SVNAuthentication(repository: repository, session: session) { username, retrying in

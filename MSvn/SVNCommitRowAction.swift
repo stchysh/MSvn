@@ -2,7 +2,7 @@
 import AppKit
 
 enum SVNCommitRowAction {
-    case revert, delete, update(Int), export(URL)
+    case revert, restoreDirectory, delete, update(Int), export(URL)
 }
 
 extension SVNChangedPath {
@@ -28,6 +28,10 @@ extension SVNChangedPath {
 
     nonisolated var canUpdateFromCommit: Bool {
         [MSvnPathModified, MSvnPathReplaced, MSvnPathMissing, MSvnPathDeleted, MSvnPathConflicted].contains(state)
+    }
+
+    nonisolated var canRestoreDirectory: Bool {
+        isDirectory && (state == MSvnPathDeleted || state == MSvnPathMissing)
     }
 
     nonisolated func export(to destination: URL) throws {

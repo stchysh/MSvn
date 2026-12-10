@@ -12,8 +12,7 @@ import SwiftUI
         let language = checkoutService.settings.language
         WindowGroup(MSvnWindowTitle.make(language.text("Working Copy")),
                     id: FinderCheckoutService.workspaceWindowID, for: URL.self) { $workingCopy in
-            MSvnLocalizedView(content: ContentView(workingCopy: $workingCopy, workingCopies: checkoutService.workingCopies,
-                                                   finderIntegration: checkoutService.finderIntegration), language: language)
+            MSvnLocalizedView(content: ContentView(workingCopy: $workingCopy, service: checkoutService), language: language)
         }
         .defaultLaunchBehavior(.suppressed)
         .handlesExternalEvents(matching: [])

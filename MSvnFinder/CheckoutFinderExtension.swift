@@ -96,8 +96,9 @@ final class CheckoutFinderExtension: FIFinderSync {
     private func addTools(for target: URL, root: URL, directory: Bool, isContainer: Bool,
                           selection: [URL], language: MSvnLanguage, to menu: NSMenu) {
         var groups: [ToolGroup: [NSMenuItem]] = [:]
-        func addTool(_ title: LocalizedStringResource, _ action: FinderSVNRequest.Action, suggestedName: String? = nil) {
-            let request = FinderSVNRequest(action: action, folder: target, workingCopyRoot: root, suggestedName: suggestedName)
+        func addTool(_ title: LocalizedStringResource, _ action: FinderSVNRequest.Action,
+                     at item: URL? = nil, suggestedName: String? = nil) {
+            let request = FinderSVNRequest(action: action, folder: item ?? target, workingCopyRoot: root, suggestedName: suggestedName)
             guard let group = ToolGroup(action), let item = menuItem(language.text(title), request: request) else { return }
             groups[group, default: []].append(item)
         }
@@ -107,10 +108,11 @@ final class CheckoutFinderExtension: FIFinderSync {
             addTool("Browse Repository (Current Directory)", .browse)
             addTool("Directory Properties…", .properties)
         }
-        if isContainer || target.pathComponents == root.pathComponents {
+        let ignoreTarget = isContainer ? target : ignoreItemTarget(target, selection: selection) ?? target
+        if isContainer || ignoreTarget.pathComponents == root.pathComponents {
             addTool("Manage Ignore Rules for This Directory…", .ignoreRules, suggestedName: selectedName(in: target, selection: selection))
         } else {
-            addTool("Add or Remove Ignore Rules…", .ignore)
+            addTool("Add or Remove Ignore Rules…", .ignore, at: ignoreTarget)
         }
 
         let status: SVNWorkingStatus?
@@ -177,6 +179,16 @@ final class CheckoutFinderExtension: FIFinderSync {
         let parent = item.deletingLastPathComponent().resolvingSymlinksInPath()
         guard parent.pathComponents == folderPath || item.resolvingSymlinksInPath().pathComponents == folderPath else { return nil }
         return item.lastPathComponent
+    }
+
+    private func ignoreItemTarget(_ target: URL?, selection: [URL]) -> URL? {
+        guard selection.count == 1, let selected = selection.first else { return target }
+        guard let target else { return selected }
+        // Finder can supply the containing folder as the target for a file menu.
+        guard let folder = SVNWorkingCopyDirectory.target(target), folder.isDirectory,
+              let file = SVNWorkingCopyDirectory.target(selected), !file.isDirectory,
+              file.url.deletingLastPathComponent().pathComponents == folder.url.pathComponents else { return target }
+        return file.url
     }
 
     private func add(_ title: String, request: FinderSVNRequest, to menu: NSMenu) {
@@ -290,7 +302,8 @@ final class CheckoutFinderExtension: FIFinderSync {
                 return saved.link
             }
             // Finder can dispatch an action without preserving the original menu item.
-            guard let url = target ?? singleSelection, let item = SVNWorkingCopyDirectory.target(url),
+            let candidate = action == .ignore ? ignoreItemTarget(target, selection: selection) : target ?? singleSelection
+            guard let url = candidate, let item = SVNWorkingCopyDirectory.target(url),
                   action.fileHistory ? !item.isDirectory
                     : (item.isDirectory || [.ignore, .availableTools, .add, .revert, .lock, .changelist, .createPatch].contains(action)),
                   case .insideWorkingCopy(let root) = SVNWorkingCopyDirectory.status(

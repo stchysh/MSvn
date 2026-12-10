@@ -27,6 +27,7 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
         NSApp.activate()
         Task {
             do {
+                try Self.require(NSApp.activationPolicy() == .accessory, "Acceptance runs without a Dock icon")
                 if sandboxedMenus {
                     let language = MSvnSharedLanguage.installed?.read()
                     try Self.require(language == .simplifiedChinese, "Signed sandbox reader sees saved Simplified Chinese after the writer exits")
@@ -53,13 +54,16 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
                 try await testLogPages(fixture)
                 try testFinderLanguage(fixture)
                 try await testMenus(fixture)
+                try await testIgnoreFinderTarget(fixture)
+                try await testWorkspace(fixture, repository: repository)
                 try await testCommitAddress(fixture, remote: remote)
                 try await testCommitRowActions(fixture, repository: repository)
+                try await testRestoreDeletedDirectories(fixture)
+                try await testFilePreviews(fixture)
                 try await testAdd(fixture)
                 try await SVNWorker.runThrowing { try Self.testIgnoreTrackedDirectory(fixture.appending(path: "ignore-copy")) }
                 try await SVNWorker.runThrowing { try Self.testOutOfDateCommit(fixture.appending(path: "stale-copy")) }
                 try await testUpdateBeforeCommit(fixture)
-                try await testFilePreviews(fixture)
                 try await testCheckoutFromFinder(fixture)
                 try await testCheckoutDestination(fixture, repository: repository)
                 try await SVNWorker.runThrowing { try Self.testNative(fixture, repository: repository, remote: remote) }
@@ -359,6 +363,86 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
             .map { $0.map(\.title) }
     }
 
+    private func testIgnoreFinderTarget(_ fixture: URL) async throws {
+        let root = fixture.appending(path: "ignore-routing", directoryHint: .isDirectory)
+        let repository = fixture.appending(path: "ignore-repo", directoryHint: .isDirectory)
+        try Self.runSystem("/usr/bin/env", ["svn", "checkout", "-q", repository.absoluteString, root.path])
+        let folder = root.appending(path: "generated", directoryHint: .isDirectory)
+        let file = folder.appending(path: "Cargo.lock")
+        try Self.runSystem("/usr/bin/env", ["svn", "delete", "-q", "--keep-local", folder.path])
+        try Data("generated lockfile\n".utf8).write(to: file)
+        let finder = CheckoutFinderExtension()
+        func menuItem(_ title: LocalizedStringResource, kind: FIMenuKind) -> NSMenuItem? {
+            finder.svnMenu(for: kind, target: folder, selection: [file])?
+                .item(withTitle: localized("SVN Tools"))?.submenu?.item(withTitle: localized(title))
+        }
+        guard let item = menuItem("Add or Remove Ignore Rules…", kind: .contextualMenuForItems),
+              let link = finder.actionLink(for: .ignore, target: folder, selection: [file], menuItem: item) else {
+            throw Self.problem("Finder ignore action is missing")
+        }
+        let saved = FinderSVNRequest(link: link)
+        let reconstructed = finder.actionLink(for: .ignore, target: folder, selection: [file], menuItem: nil)
+            .flatMap(FinderSVNRequest.init(link:))
+        try Self.require(saved?.folder.pathComponents == file.pathComponents
+                         && reconstructed?.folder.pathComponents == file.pathComponents,
+                         "Ignore targets the selected file, even when Finder reports its parent and drops the menu payload")
+        let containerItem = menuItem("Manage Ignore Rules for This Directory…", kind: .contextualMenuForContainer)
+        let container = finder.actionLink(for: .ignoreRules, target: folder, selection: [file], menuItem: containerItem)
+            .flatMap(FinderSVNRequest.init(link:))
+        try Self.require(containerItem != nil && container?.folder.pathComponents == folder.pathComponents,
+                         "The blank-area ignore menu manages the current directory")
+
+        service.application(NSApp, open: [link])
+        let view = try await waitForOperationView(SVNIgnoreView.self, title: windowTitle("SVN Ignore Rules")) {
+            !$0.editor.busy && ($0.editor.snapshot != nil || $0.editor.error != nil)
+        }
+        defer { view.close() }
+        try Self.require(view.editor.target.folder.pathComponents == file.pathComponents
+                         && view.editor.snapshot?.state == MSvnItemUnversioned
+                         && view.editor.snapshot?.directory.pathComponents == root.pathComponents,
+                         "Ignore displays the unversioned file separately from the versioned rule location")
+        print("PASS Finder ignore preserves the selected file under a scheduled directory deletion")
+    }
+
+    private func testWorkspace(_ fixture: URL, repository: URL) async throws {
+        let folder = fixture.appending(path: "workspace", directoryHint: .isDirectory)
+        let trunk = repository.appending(path: "trunk", directoryHint: .notDirectory)
+        try Self.runSystem("/usr/bin/env", ["svn", "checkout", "-q", "-r1", trunk.absoluteString, folder.path])
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 500),
+                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let model = service.workspaceModel(for: folder, window: { [weak window] in window })
+        window.contentView = msvnHostingView(SVNWorkingToolsView(model: model, openTool: { _, _ in }))
+        window.makeKeyAndOrderFront(nil)
+        for _ in 0..<150 {
+            if model.directoryRevision != nil && !model.busy { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try Self.require(model.local.isEmpty && model.repositoryAddress?.standardizedFileURL.pathComponents == trunk.standardizedFileURL.pathComponents
+                         && model.directoryRevision == 1 && !model.hasRemote, "Workspace starts with local status and repository details")
+        await model.checkRepository()
+        try Self.require(model.hasRemote && !model.remoteStale && !model.remote.isEmpty, "Workspace checks the repository on demand")
+        let file = folder.appending(path: "one.txt")
+        try Data("local workspace edit\n".utf8).write(to: file)
+        await model.refresh()
+        try Self.require(model.local.contains { $0.id == file.path && $0.change.state == MSvnPathModified }
+                         && model.remoteStale, "Workspace refresh sees external edits and marks remote results stale")
+        service.openWorkspaceTool(.update, at: folder, in: folder)
+        let progress = try await waitForOperationView(SVNProgressView.self, title: windowTitle("SVN Update")) {
+            $0.model.dismiss != nil
+        }
+        defer { progress.model.dismiss?() }
+        for _ in 0..<150 {
+            if model.directoryRevision != 1 && !model.busy { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try Self.require(model.directoryRevision == MSvnWorkingBaseRevision(folder.path) && (model.directoryRevision ?? 0) > 1
+                         && model.local.contains { $0.id == file.path && $0.change.state == MSvnPathModified },
+                         "Workspace refreshes after the shared Update operation and retains the local edit")
+        print("PASS workspace status, repository check, and refresh after Update")
+    }
+
     private func testCommitAddress(_ fixture: URL, remote: URL) async throws {
         let folder = fixture.appending(path: "commit-address", directoryHint: .isDirectory)
         let expected = remote.appending(path: "branches/feature", directoryHint: .notDirectory)
@@ -649,6 +733,60 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
         print("PASS Commit row actions: file and directory export, selected revisions, revert, delete and draft preservation")
     }
 
+    private func testRestoreDeletedDirectories(_ fixture: URL) async throws {
+        let files = FileManager.default
+        let repository = fixture.appending(path: "restore-repo", directoryHint: .isDirectory)
+        let seed = fixture.appending(path: "restore-seed", directoryHint: .isDirectory)
+        let root = fixture.appending(path: "restore-copy", directoryHint: .isDirectory)
+        let base = Data("from SVN\n".utf8)
+        for path in ["kept/sub", "missing/sub"] {
+            let subfolder = seed.appending(path: path, directoryHint: .isDirectory)
+            try files.createDirectory(at: subfolder, withIntermediateDirectories: true)
+            try base.write(to: subfolder.appending(path: "base.txt"))
+        }
+        try base.write(to: seed.appending(path: "kept/modified.txt"))
+        try base.write(to: seed.appending(path: "other.txt"))
+        try Self.runSystem("/usr/bin/env", ["svnadmin", "create", repository.path])
+        try Self.runSystem("/usr/bin/env", ["svn", "import", "-q", seed.path, repository.absoluteString, "-m", "Restore fixture"])
+        try Self.runSystem("/usr/bin/env", ["svn", "checkout", "-q", repository.absoluteString, root.path])
+
+        let kept = root.appending(path: "kept", directoryHint: .isDirectory)
+        let missing = root.appending(path: "missing", directoryHint: .isDirectory)
+        let modified = kept.appending(path: "modified.txt")
+        let untracked = kept.appending(path: "local.txt")
+        let other = root.appending(path: "other.txt")
+        let local = Data("local changes\n".utf8)
+        try local.write(to: modified)
+        try local.write(to: untracked)
+        try local.write(to: other)
+        try files.removeItem(at: kept.appending(path: "sub", directoryHint: .isDirectory))
+        try Self.runSystem("/usr/bin/env", ["svn", "delete", "-q", "--keep-local", kept.path])
+        try files.removeItem(at: missing)
+        let request = FinderSVNRequest(action: .commit, folder: root, workingCopyRoot: root)
+        service.application(NSApp, open: [request.link!])
+        let view = try await waitForOperationView(SVNCommitView.self, title: windowTitle("SVN Commit")) {
+            !$0.draft.isBusy && $0.draft.rows.contains(where: \.canRestoreDirectory)
+        }
+        defer { view.finish(nil) }
+        let draft = view.draft
+        draft.message = "Keep the draft while restoring"
+        for (folder, state) in [(kept, MSvnPathDeleted), (missing, MSvnPathMissing)] {
+            guard let row = draft.rows.first(where: { $0.path == folder.path && $0.state == state && $0.canRestoreDirectory }) else {
+                throw Self.problem("Missing restorable directory with the expected SVN status")
+            }
+            await draft.perform(.restoreDirectory, on: row)
+            try Self.require(draft.error == nil, draft.error ?? "Directory restore completed")
+            try Self.require(try Data(contentsOf: folder.appending(path: "sub/base.txt")) == base
+                             && !draft.rows.contains(where: { $0.id == row.id })
+                             && !draft.checked.contains(row.id), "Restore recovers the missing tree and clears the deletion from Commit")
+        }
+        try Self.require(try Data(contentsOf: modified) == local && Data(contentsOf: untracked) == local
+                         && Data(contentsOf: other) == local && draft.checked.contains(other.path)
+                         && draft.message == "Keep the draft while restoring",
+                         "Restore preserves tracked edits, untracked files, and the existing commit draft")
+        print("PASS Commit restores deleted and missing directories without overwriting local files")
+    }
+
     private func testUpdateBeforeCommit(_ fixture: URL) async throws {
         let folder = fixture.appending(path: "stale-copy", directoryHint: .isDirectory)
         let urls = try SVNRepositoryLocation.readURLs(from: folder)
@@ -753,6 +891,20 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
         let text = try await SVNWorker.runThrowing { try preview.load() }
         guard case .text("leave untracked\n") = text else { throw Self.problem("Preview must show the local file text") }
 
+        let source = "export const name: string = \"地图\";\n"
+        let localSource = SVNFilePreview(url: root.appending(path: "MapActor.ts"), in: root)
+        guard case .text(source) = try await SVNWorker.runThrowing({ try localSource.load() }) else {
+            throw Self.problem("TypeScript in the working copy must preview as text")
+        }
+
+        let stream = try SVNPreviewFile(temporaryName: "video.TS")
+        let packet = Data([0x47, 0x1f, 0xff, 0x10] + Array(repeating: 0xff, count: 184))
+        try (packet + packet).write(to: stream.url)
+        let video = SVNFilePreview(file: stream, detail: "video.TS")
+        guard case .quickLook = try await SVNWorker.runThrowing({ try video.load() }) else {
+            throw Self.problem("Binary transport streams must still use Quick Look")
+        }
+
         let tracked = root.appending(path: "tracked.txt")
         let backup = fixture.appending(path: "tracked-before-preview.txt")
         try FileManager.default.moveItem(at: tracked, to: backup)
@@ -797,8 +949,14 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
         browser.performClose(nil)
 
         guard let recent = try reader.log(start: -1, limit: 1, stopAtCopy: false).value.first,
-              let historyRow = recent.changes.firstIndex(where: { !$0.isDirectory }) else {
-            throw Self.problem("History fixture does not have a changed file")
+              let historyRow = recent.changes.firstIndex(where: { $0.path.hasSuffix("/MapActor.ts") }),
+              let path = SVNRepositoryPath(recent.changes[historyRow].path) else {
+            throw Self.problem("History fixture does not have the TypeScript file")
+        }
+        let historicalSource = try await SVNHistoryFile(path: path, revision: recent.revision, peg: recent.revision)
+            .preview(using: SVNRepositoryLoader(reader: reader))
+        guard case .text(source) = try await SVNWorker.runThrowing({ try historicalSource.load() }) else {
+            throw Self.problem("TypeScript from the repository log must preview as text")
         }
         let (log, historyTable) = try await openFileTable(.log, at: root, title: windowTitle("SVN Log"),
                                                          columns: 4, rows: recent.changes.count)
@@ -806,7 +964,7 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
         log.performClose(nil)
         try Self.require(!historyPreview.isVisible && !historyPreview.isMiniaturized,
                          "The preview closes with its source window")
-        print("PASS independent preview windows, move and resize, Quick Look layout, Esc, original file and SVN BASE text")
+        print("PASS independent preview windows, geometry, Quick Look, Esc, SVN BASE and TypeScript contents")
     }
 
     private func openFileTable(_ action: FinderSVNRequest.Action, at root: URL, title: String, columns: Int,
