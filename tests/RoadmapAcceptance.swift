@@ -43,12 +43,14 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
                     try Self.require(service.settings.logPageSize == .fifty, "Kept the chosen page size across app launches")
                     try Self.require(service.workingCopies.recent.isEmpty && service.repositoryHistory.addresses.isEmpty
                                      && service.commitHistory.count == 0, "Cleared lists are still empty after relaunch")
+                    try testWindowFrames(restarted: true)
                     print("P1 SETTINGS RESTART PASSED")
                     exit(0)
                 }
                 let fixture = URL(filePath: args[1], directoryHint: .isDirectory).resolvingSymlinksInPath()
                 let repository = URL(string: args[2])!
                 let remote = URL(string: args[3])!
+                try await testConflictHandling(fixture)
                 try testSettings(fixture)
                 try await testHistory(fixture)
                 try await testLogPages(fixture)
@@ -69,6 +71,7 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
                 try await SVNWorker.runThrowing { try Self.testNative(fixture, repository: repository, remote: remote) }
                 try await testTrash(fixture.appending(path: "maintenance", directoryHint: .isDirectory))
                 try await testWindows(fixture)
+                try testWindowFrames(restarted: false)
                 service.settings.logPageSize = .fifty
                 service.settings.language = .simplifiedChinese
                 try Self.require(service.settings.finderLanguageSaved, "Publish Simplified Chinese for the isolated sandbox reader")
@@ -82,6 +85,196 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
                 exit(1)
             }
         }
+    }
+
+    private func testConflictHandling(_ fixture: URL) async throws {
+        let root = fixture.appending(path: "conflict-copy", directoryHint: .isDirectory)
+        let repository = fixture.appending(path: "conflict-repo", directoryHint: .isDirectory)
+        func item(_ path: String) -> URL { root.appending(path: path) }
+        @discardableResult func svn(_ words: [String]) throws -> String {
+            try Self.runSystem("/usr/bin/env", ["svn", "--config-dir", fixture.appending(path: "config").path] + words)
+        }
+        func bytes(_ path: String, _ expected: String) throws {
+            try Self.require(try Data(contentsOf: item(path)) == Data(expected.utf8), "Preserved bytes at \(path)")
+        }
+        let request = FinderSVNRequest(action: .commit, folder: root, workingCopyRoot: root)
+        guard let link = request.link else { throw Self.problem("Missing conflict fixture link") }
+        service.application(NSApp, open: [link])
+        let commit = try await waitForOperationView(SVNCommitView.self, title: windowTitle("SVN Commit")) {
+            !$0.draft.isBusy && $0.draft.rows.contains { $0.state == MSvnPathConflicted }
+        }
+        let draft = commit.draft
+        let checked: Set<String> = [item("draft.txt").path]
+        let log = "  Keep this draft\nLocal review  "
+        draft.message = log
+        draft.checked = checked
+        func openConflict(_ path: String) async throws -> SVNConflictView {
+            guard let row = draft.rows.first(where: { $0.path == item(path).path }) else {
+                throw Self.problem("Missing conflict row \(path)")
+            }
+            try Self.require(row.state == MSvnPathConflicted && row.canOpenCommitPreview && !row.canSelect,
+                             "The Commit row offers conflict handling for \(path)")
+            commit.showDiff(row)
+            return try await waitForOperationView(SVNConflictView.self, title: windowTitle("SVN Conflict")) {
+                !$0.model.busy && ($0.model.current != nil || $0.model.error != nil)
+            }
+        }
+        func waitForConflict(_ path: String, when predicate: (SVNConflictView) -> Bool) async throws -> SVNConflictView {
+            try await waitForOperationView(SVNConflictView.self, title: windowTitle("SVN Conflict")) {
+                $0.model.change.path == item(path).path && !$0.model.busy && predicate($0)
+            }
+        }
+        func readDetails(_ view: SVNConflictView, path: String) async throws -> SVNConflict {
+            view.model.loadDetails()
+            let loaded = try await waitForConflict(path) { $0.model.detailed != nil || $0.model.error != nil }
+            guard let detail = loaded.model.detailed else { throw Self.problem(loaded.model.error ?? "Missing details") }
+            return detail
+        }
+        func openEditor(_ view: SVNConflictView) async throws -> SVNMergePanel {
+            guard let current = view.model.current, view.model.canEditText else { throw Self.problem("Missing text editor action") }
+            view.editText(current)
+            for _ in 0..<160 {
+                if let panel = NSApp.windows.compactMap({ $0 as? SVNMergePanel }).first(where: \.isVisible),
+                   !panel.session.isBusy, panel.session.document != nil { return panel }
+                try await Task.sleep(for: .milliseconds(35))
+            }
+            throw Self.problem("Timed out waiting for the text editor")
+        }
+        func closeConflict(_ view: SVNConflictView) async throws {
+            view.close()
+            for _ in 0..<160 {
+                if !draft.isMergeOpen && !draft.isBusy { return }
+                try await Task.sleep(for: .milliseconds(35))
+            }
+            throw Self.problem("Timed out returning to Commit")
+        }
+
+        let visibleArtifacts = draft.rows.filter { [".prej", ".mine", ".r1", ".r2"].contains(where: $0.path.hasSuffix) }
+        try Self.require(visibleArtifacts.isEmpty, "SVN conflict artifacts stay out of Commit candidates: \(visibleArtifacts.map(\.path))")
+        let initialStatus = try svn(["status", root.path])
+        let postponed = try await openConflict("gone")
+        try Self.require(postponed.model.current?.tree != nil && postponed.model.current?.offers(MSvnKeepDirectory) == false,
+                         "Directory actions require repository details")
+        postponed.model.loadDetails()
+        postponed.model.cancelDetails()
+        let cancelled = try await waitForConflict("gone") { !$0.model.loadingDetails }
+        try Self.require(cancelled.model.detailed == nil && cancelled.model.current?.tree != nil,
+                         "Cancelling the detail read leaves the local conflict and no write option")
+        try await closeConflict(postponed)
+        try Self.require(try svn(["status", root.path]) == initialStatus, "Handling later leaves the working copy intact")
+
+        let props = try await openConflict("props")
+        guard let snapshot = props.model.current else { throw Self.problem(props.model.error ?? "Missing directory property data") }
+        try Self.require(!snapshot.text && snapshot.tree == nil && !props.model.canEditText &&
+                         snapshot.properties.first(where: { $0.id == "test:color" })?.incoming == Data() &&
+                         snapshot.properties.first(where: { $0.id == "test:remove" })?.incoming == nil,
+                         "Directory attributes distinguish empty values from deletion")
+        try svn(["propset", "test:color", "edited after preview", item("props").path])
+        await props.model.resolve(MSvnTakeProperty, property: "test:color")
+        try Self.require(props.model.error != nil && props.model.current?.properties.count == 2 &&
+                         (try svn(["propget", "--strict", "test:color", item("props").path])) == "edited after preview",
+                         "A stale property action refreshes and preserves the newer local value")
+        await props.model.resolve(MSvnTakeProperty, property: "test:color")
+        try Self.require(props.model.current?.properties.map(\.id) == ["test:remove"] &&
+                         (try svn(["propget", "--strict", "test:color", item("props").path])) == "",
+                         "Applying an empty property leaves the other conflict pending")
+        await props.model.resolve(MSvnTakeProperty, property: "test:remove")
+        try Self.require(props.model.current?.hasConflict == false &&
+                         !(try svn(["proplist", item("props").path])).contains("test:remove"), "Incoming property deletion affects only the named property")
+        try bytes("props/child", "original\n")
+        try await closeConflict(props)
+
+        try svn(["propset", "test:color", "edited property", item("pure-prop").path])
+        let pure = try await openConflict("pure-prop")
+        try Self.require(!pure.model.canEditText && pure.model.current?.properties.count == 1, "Property-only files stay out of the merge editor")
+        await pure.model.resolve(MSvnKeepProperty, property: "test:color")
+        try Self.require(try svn(["propget", "--strict", "test:color", item("pure-prop").path]) == "edited property",
+                         "Retain the current working property after edits made since the conflict arose")
+        try await closeConflict(pure)
+
+        for (path, propertyFirst) in [("same-text", false), ("reverse-text", true)] {
+            let conflict = try await openConflict(path)
+            try Self.require(conflict.model.current?.text == true && conflict.model.current?.properties.count == 1,
+                             "Text and property conflicts appear together")
+            if propertyFirst {
+                await conflict.model.resolve(MSvnKeepProperty, property: "test:color")
+                try Self.require(conflict.model.current?.text == true && conflict.model.current?.properties.isEmpty == true,
+                                 "Property resolution leaves text pending")
+            }
+            let editor = try await openEditor(conflict)
+            try Self.require(!editor.session.conflicts.isEmpty, "Text resolution reuses the block editor")
+            editor.session.text = "an edited merge result\n"
+            let resolved = await editor.session.markResolved()
+            try Self.require(resolved, editor.session.error ?? "Could not resolve text")
+            editor.onClose?(true)
+            let returned = try await waitForConflict(path) { $0.model.current?.text == false }
+            try Self.require(returned.model.current?.hasConflict == !propertyFirst, "Resolving text leaves any pending property")
+            if !propertyFirst { await returned.model.resolve(MSvnKeepProperty, property: "test:color") }
+            try Self.require(returned.model.current?.hasConflict == false, "The row clears only after both types are processed")
+            try bytes(path, "an edited merge result\n")
+            try await closeConflict(returned)
+        }
+
+        let binary = try await openConflict("binary")
+        guard let content = binary.model.current else { throw Self.problem("Missing binary conflict") }
+        try Self.require(content.binary && !binary.model.canEditText && content.offers(MSvnTakeFile), "Binary shows only applicable whole-file actions")
+        try await closeConflict(binary)
+        try bytes("binary", "\0local")
+        let backupFolder = fixture.appending(path: "conflict-backups")
+        let backup = try await SVNWorker.runThrowing {
+            let lock = MSvnClaimWorkingWrite(SVNWorkingCopyDirectory.writeLockPath(in: root))
+            guard lock >= 0 else { throw Self.problem("Could not reserve fixture write lock") }
+            defer { close(lock) }
+            return try content.resolve(MSvnTakeFile, root: root, backupDirectory: backupFolder)
+        }
+        try Self.require(try backup.map { try Data(contentsOf: $0) } == Data("\0local".utf8),
+                         "The exact working bytes are backed up before binary replacement")
+        try bytes("binary", "\0incoming")
+        await draft.refresh()
+
+        let gone = try await openConflict("gone")
+        let deletion = try await readDetails(gone, path: "gone")
+        try Self.require(deletion.offers(MSvnKeepDirectory), "Confirmed tree deletion offers retention: \(String(describing: deletion.tree))")
+        try Data("new untracked file\n".utf8).write(to: item("gone/new-untracked"))
+        await gone.model.resolve(MSvnKeepDirectory)
+        try Self.require(gone.model.current?.tree != nil && gone.model.error != nil, "A changed directory scope invalidates the confirmed action")
+        _ = try await readDetails(gone, path: "gone")
+        await gone.model.resolve(MSvnKeepDirectory)
+        try Self.require(gone.model.current?.hasConflict == false, gone.model.error ?? "Retaining the directory should resolve the tree conflict")
+        try bytes("gone/child", "local\n")
+        try bytes("gone/untracked", "local\n")
+        try bytes("gone/new-untracked", "new untracked file\n")
+        try await closeConflict(gone)
+
+        for (path, incoming, local, expected) in [
+            ("same-dir", "incoming", "local", "local addition\n"),
+            ("obstruction", "incoming-nested/child", "local-nested/child", "untracked nested\n")
+        ] {
+            let merge = try await openConflict(path)
+            let detail = try await readDetails(merge, path: path)
+            try Self.require(detail.offers(MSvnMergeDirectories), "The non-overlapping directory merge is available for \(path): \(String(describing: detail.tree))")
+            await merge.model.resolve(MSvnMergeDirectories)
+            try Self.require(merge.model.current?.hasConflict == false, merge.model.error ?? "Directory merge should resolve the tree conflict")
+            try bytes("\(path)/\(incoming)", path == "same-dir" ? "incoming\n" : "incoming nested\n")
+            try bytes("\(path)/\(local)", expected)
+            try await closeConflict(merge)
+        }
+        try bytes("same-dir/untracked", "untracked\n")
+        for path in ["overlap", "moved"] {
+            let pending = try await openConflict(path)
+            let details = try await readDetails(pending, path: path)
+            try Self.require(!details.offers(MSvnKeepDirectory) && !details.offers(MSvnMergeDirectories),
+                             "Overlapping paths and repository moves remain pending")
+            try await closeConflict(pending)
+        }
+        try bytes("overlap/common", "local collision\n")
+        try bytes("moved/child", "local\n")
+        try Self.require(draft.message == log && draft.checked == checked && draft.selection?.changes.map(\.path) == Array(checked),
+                         "The original Commit draft and unrelated selection survive conflict handling")
+        commit.finish(nil)
+        try Self.require(try Self.runSystem("/usr/bin/env", ["svnlook", "youngest", repository.path]) == "2",
+                         "Conflict handling never creates a repository revision")
+        print("PASS Commit conflict handling, stale and cancelled actions, per-type resolution, byte preservation and draft retention at r2")
     }
 
     private func testHistory(_ fixture: URL) async throws {
@@ -585,6 +778,34 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
         let preview = try await doubleClickFile(in: panel, table: table, row: 0, column: 1)
         try Self.require(model.checked == [other.path], "Adding checkboxes stay unchanged while previewing files")
         try await closePreview(preview, in: panel)
+        let ignore = try await SVNWorker.runThrowing {
+            let snapshot = try SVNMetadataTarget(folder: other, root: root, mode: .ignore).read()
+            let change = try snapshot.addition(pattern: other.lastPathComponent, scope: .recursive, keepLocal: nil)
+            try change.apply()
+            return change
+        }
+        NotificationCenter.default.post(name: .svnWorkingCopyChanged, object: root)
+        for _ in 0..<100 {
+            if !model.busy && model.rows.isEmpty && table.numberOfRows == 0 { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        try Self.require(model.error == nil && model.rows.isEmpty && model.checked.isEmpty && table.numberOfRows == 0,
+                         "Saving a recursive ignore removes the nested file from Add and its checked paths")
+        try await SVNWorker.runThrowing {
+            try SVNMetadataChange(folder: ignore.folder, name: ignore.name, expected: ignore.value, value: ignore.expected).apply()
+        }
+        let f5 = String(UnicodeScalar(NSF5FunctionKey)!)
+        guard let refresh = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: panel.windowNumber, context: nil, characters: f5, charactersIgnoringModifiers: f5,
+            isARepeat: false, keyCode: 96) else { throw Self.problem("Could not create an Add refresh event") }
+        panel.sendEvent(refresh)
+        for _ in 0..<100 {
+            if !model.busy && model.rows.count == 1 && table.numberOfRows == 1 { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        try Self.require(model.rows.map(\.path) == [other.path] && model.checked.isEmpty && table.numberOfRows == 1,
+                         "F5 brings back the unignored file without silently checking it")
+        model.checked = [other.path]
         let pending = model.rows[0]
         model.autoProperties = false
         await model.add()
@@ -830,11 +1051,19 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
         try await prompt().finish(.review)
         let skipped = try await form()
         try Self.require(MSvnWorkingBaseRevision(folder.path) == 3 && (try head()) == "4", "Review and Cancel keep the original base")
+        guard let panel = NSApp.windows.first(where: { $0.isVisible && $0.title == commitTitle }),
+              let screen = panel.screen else { throw Self.problem("Cannot locate the commit window") }
+        let visible = screen.visibleFrame
+        panel.setFrame(NSRect(x: visible.minX + 25, y: visible.minY + 25, width: min(880, visible.width - 50),
+                              height: min(640, visible.height - 50)), display: true)
+        let commitFrame = panel.frame
         skipped.finish(nil)
         await Task.yield()
         service.application(NSApp, open: [link])
         try await prompt().finish(.update)
         let view = try await form()
+        try Self.require(NSApp.windows.contains { $0.isVisible && $0.title == commitTitle && $0.frame == commitFrame },
+                         "Commit restores its own position and size after the update prompt and progress window")
         try Self.require(view.draft.updateNotice?.contains("r4") == true && MSvnWorkingBaseRevision(folder.path) == 4
                          && (try head()) == "4", "Update reopens a refreshed form before writing to the repository")
 
@@ -1541,6 +1770,34 @@ private func windowTitle(_ resource: LocalizedStringResource) -> String {
         let added = SVNAddOperation.schedule([row], in: root, autoProperties: true)
         try Self.require(added.count == 3 && added.failure == nil, added.failure?.message ?? "Sandboxed Add schedules parent directories")
         print("SANDBOX ADD PASSED")
+    }
+
+    private func testWindowFrames(restarted: Bool) throws {
+        guard let visible = NSScreen.screens.first?.visibleFrame else { throw Self.problem("No screen") }
+        let expected = NSRect(x: visible.minX + 40, y: visible.minY + 50, width: 482, height: 325)
+        func openPanel() -> NSWindow {
+            let panel = SVNToolsPanel(title: localized("Available SVN Tools"), role: "geometryTest")
+            panel.rememberFrame(as: "geometryTest")
+            panel.makeKeyAndOrderFront(nil)
+            return panel
+        }
+        if !restarted {
+            let first = openPanel()
+            first.setFrame(expected, display: true)
+            let second = openPanel()
+            try Self.require(second.frame == expected, "A parallel window uses the latest valid frame")
+            second.setFrame(expected.offsetBy(dx: 40, dy: 25), display: true)
+            second.close()
+            first.close()
+            let last = openPanel()
+            try Self.require(last.frame == expected, "The last window closed takes precedence")
+            last.setFrameOrigin(NSPoint(x: visible.minX - 150, y: visible.minY + 30))
+            last.close()
+        }
+        let restored = openPanel()
+        defer { restored.close() }
+        try Self.require(restored.frame == expected, "Offscreen frames do not replace the last valid frame, including across restart")
+        print("PASS window placement, last close, display bounds and persistence (restart = \(restarted))")
     }
 
     private func testWindows(_ fixture: URL) async throws {

@@ -27,6 +27,7 @@
 #include <subversion-1/svn_diff.h>
 #include <subversion-1/svn_error.h>
 #include <subversion-1/svn_io.h>
+#include <subversion-1/svn_path.h>
 #include <subversion-1/svn_pools.h>
 #include <subversion-1/svn_props.h>
 #include <subversion-1/svn_time.h>
@@ -113,6 +114,28 @@ static const char *loadError = "Install Homebrew Subversion (brew install subver
     X(svn_client_conflict_get_conflicted) \
     X(svn_client_conflict_text_get_contents) \
     X(svn_client_conflict_text_resolve_by_id) \
+    X(svn_client_conflict_text_get_mime_type) \
+    X(svn_client_conflict_text_get_resolution_options) \
+    X(svn_client_conflict_text_resolve) \
+    X(svn_client_conflict_prop_get_reject_abspath) \
+    X(svn_client_conflict_prop_get_propvals) \
+    X(svn_client_conflict_prop_get_resolution_options) \
+    X(svn_client_conflict_prop_resolve) \
+    X(svn_client_conflict_tree_get_description) \
+    X(svn_client_conflict_tree_get_details) \
+    X(svn_client_conflict_tree_get_resolution_options) \
+    X(svn_client_conflict_tree_get_victim_node_kind) \
+    X(svn_client_conflict_tree_resolve) \
+    X(svn_client_conflict_get_operation) \
+    X(svn_client_conflict_get_incoming_change) \
+    X(svn_client_conflict_get_local_change) \
+    X(svn_client_conflict_get_repos_info) \
+    X(svn_client_conflict_get_incoming_old_repos_location) \
+    X(svn_client_conflict_get_incoming_new_repos_location) \
+    X(svn_client_conflict_option_get_id) \
+    X(svn_client_conflict_option_set_merged_propval) \
+    X(svn_mime_type_is_binary) \
+    X(svn_path_url_add_component2) \
     X(svn_diff_file_options_create) \
     X(svn_diff_mem_string_diff) \
     X(svn_diff_output2) \
@@ -837,6 +860,36 @@ static svn_error_t *includeAddedParents(apr_array_header_t *targets, const MSvnP
     return error;
 }
 
+static void findConflictedChild(void *baton, const char *path, MSvnPathState state, int directory) {
+    if (state == MSvnPathConflicted) *(bool *)baton = true;
+}
+
+static svn_error_t *checkCommitConflictScope(const char *target, MSvnPathState state, apr_hash_t *checked,
+                                             svn_client_ctx_t *context, apr_pool_t *pool) {
+    const char *root = NULL;
+    SVN_ERR(library_svn_client_get_wc_root(&root, target, context, pool, pool));
+    if (state == MSvnPathDeleted || state == MSvnPathReplaced) {
+        bool conflict = false;
+        struct StatusReceiver receiver = {findConflictedChild, &conflict};
+        SVN_ERR(readStatus(target, svn_depth_infinity, &receiver, context, pool));
+        if (conflict) return library_svn_error_create(SVN_ERR_WC_FOUND_CONFLICT, NULL,
+            "A conflict remains inside the selected directory. Resolve it before committing the directory.");
+    }
+    for (const char *child = target; strcmp(child, root) != 0;) {
+        const char *parent = library_svn_dirent_dirname(child, pool);
+        if (library_apr_hash_get(checked, parent, APR_HASH_KEY_STRING)) break;
+        svn_client_conflict_t *conflict = NULL;
+        svn_boolean_t tree = FALSE;
+        SVN_ERR(library_svn_client_conflict_get(&conflict, parent, context, pool, pool));
+        SVN_ERR(library_svn_client_conflict_get_conflicted(NULL, NULL, &tree, conflict, pool, pool));
+        if (tree) return library_svn_error_create(SVN_ERR_WC_FOUND_CONFLICT, NULL,
+            "An enclosing directory has a tree conflict. Resolve it before committing items inside it.");
+        library_apr_hash_set(checked, parent, APR_HASH_KEY_STRING, parent);
+        child = parent;
+    }
+    return NULL;
+}
+
 static MSvnOperationResult runWorkingCopyOperation(const char *const *paths, const MSvnPathState *states,
                                                   int count, const char *logMessage,
                                                   MSvnAuthentication authentication,
@@ -848,6 +901,7 @@ static MSvnOperationResult runWorkingCopyOperation(const char *const *paths, con
     svn_error_t *error = createContext(&context, pool);
     if (!error) configureAuthentication(context, &authentication, pool);
     apr_array_header_t *targets = library_apr_array_make(pool, count, sizeof(const char *));
+    apr_hash_t *checkedParents = library_apr_hash_make(pool);
     for (int index = 0; !error && index < count; index++) {
         const char *target = library_svn_dirent_canonicalize(paths[index], pool);
         if (logMessage) {
@@ -858,6 +912,7 @@ static MSvnOperationResult runWorkingCopyOperation(const char *const *paths, con
                 error = library_svn_error_create(SVN_ERR_WC_PATH_UNEXPECTED_STATUS, NULL,
                     "A selected item changed status. Reopen Commit and review the working copy.");
             }
+            if (!error) error = checkCommitConflictScope(target, current, checkedParents, context, pool);
         } else {
             error = checkVersioned(target, context, pool);
         }
@@ -2248,6 +2303,419 @@ int MSvnResolveTextConflict(const char *path, char *message, size_t messageSize)
                                                                context, pool);
     }
     int result = error ? -1 : 0;
+    if (error) reportError(error, message, messageSize);
+    library_apr_pool_destroy(pool);
+    return result;
+#else
+    return -1;
+#endif
+}
+
+#if __has_include(<subversion-1/svn_client.h>) && __has_include(<apr.h>)
+struct ConflictStatus {
+    const char *target;
+    svn_client_status_t item;
+    bool unsafe;
+    bool scanChildren;
+};
+
+static svn_error_t *readConflictStatus(void *baton, const char *path,
+                                      const svn_client_status_t *status, apr_pool_t *pool) {
+    struct ConflictStatus *scan = baton;
+    bool samePath = strcmp(path, scan->target) == 0;
+    if (samePath) scan->item = *status;
+    if (status->switched || status->file_external || status->node_status == svn_wc_status_external ||
+        status->moved_from_abspath || status->moved_to_abspath ||
+        (!samePath && scan->scanChildren &&
+         (status->conflicted || status->node_status == svn_wc_status_missing ||
+          status->node_status == svn_wc_status_obstructed || status->node_status == svn_wc_status_incomplete))) {
+        scan->unsafe = true;
+    }
+    return NULL;
+}
+
+static svn_error_t *scanConflictStatus(struct ConflictStatus *scan, svn_client_ctx_t *context, apr_pool_t *pool) {
+    const svn_opt_revision_t revision = {.kind = svn_opt_revision_working};
+    return library_svn_client_status6(NULL, context, scan->target, &revision,
+        scan->scanChildren ? svn_depth_infinity : svn_depth_empty, TRUE, FALSE, TRUE, TRUE, TRUE, FALSE,
+        NULL, readConflictStatus, scan, pool);
+}
+
+static int conflictDiskKind(const char *path) {
+    struct stat item;
+    if (lstat(path, &item) != 0) return errno == ENOENT ? svn_node_none : svn_node_unknown;
+    if (S_ISDIR(item.st_mode)) return svn_node_dir;
+    if (S_ISREG(item.st_mode)) return svn_node_file;
+    if (S_ISLNK(item.st_mode)) return svn_node_symlink;
+    return svn_node_unknown;
+}
+
+static bool conflictPathIsSafe(const char *root, const char *path, apr_pool_t *pool) {
+    const char *relative = library_svn_dirent_skip_ancestor(root, path);
+    if (!relative) return false;
+    for (const char *part = relative; *part;) {
+        size_t length = strcspn(part, "/");
+        if ((length == 4 && strncasecmp(part, ".svn", length) == 0) ||
+            (length == 1 && *part == '.') || (length == 2 && strncmp(part, "..", 2) == 0)) return false;
+        part += length + (part[length] == '/');
+    }
+    const char *parent = strcmp(root, path) == 0 ? root : library_svn_dirent_dirname(path, pool);
+    char physical[PATH_MAX], physicalRoot[PATH_MAX];
+    if (!realpath(root, physicalRoot)) return false;
+    while (!realpath(parent, physical)) {
+        if (errno != ENOENT || strcmp(parent, root) == 0) return false;
+        parent = library_svn_dirent_dirname(parent, pool);
+    }
+    const char *relativeParent = library_svn_dirent_skip_ancestor(root, parent);
+    return relativeParent && strcmp(library_svn_dirent_join(physicalRoot, relativeParent, pool), physical) == 0;
+}
+
+static MSvnPropertyValue conflictPropertyValue(const svn_string_t *value) {
+    return value ? (MSvnPropertyValue){value->data, value->len, 1} : (MSvnPropertyValue){0};
+}
+
+struct ConflictChoices {
+    MSvnConflictInfo info;
+    svn_client_conflict_option_t *options[MSvnTakeBaseFile + 1];
+    apr_array_header_t *incomingChildren;
+};
+
+struct ConflictMetadata {
+    MSvnConflictInfo *conflict;
+    apr_pool_t *pool;
+};
+
+static MSvnConflictVersion recordedConflictVersion(const svn_wc_conflict_version_t *version, apr_pool_t *pool) {
+    if (!version) return (MSvnConflictVersion){NULL, SVN_INVALID_REVNUM, svn_node_none};
+    return (MSvnConflictVersion){library_apr_pstrdup(pool, version->path_in_repos), version->peg_rev, version->node_kind};
+}
+
+static svn_error_t *receiveConflictMetadata(void *baton, const char *path, const svn_client_info2_t *entry, apr_pool_t *pool) {
+    struct ConflictMetadata *metadata = baton;
+    MSvnConflictInfo *info = metadata->conflict;
+    const apr_array_header_t *conflicts = entry->wc_info ? entry->wc_info->conflicts : NULL;
+    for (int i = 0; conflicts && i < conflicts->nelts; i++) {
+        const svn_wc_conflict_description2_t *item = APR_ARRAY_IDX(conflicts, i, const svn_wc_conflict_description2_t *);
+        if (item->kind == svn_wc_conflict_kind_property) {
+            const char *reject = item->prop_reject_abspath ? item->prop_reject_abspath : item->their_abspath;
+            if (reject) info->rejectFile = library_apr_pstrdup(metadata->pool, reject);
+        } else if (item->kind == svn_wc_conflict_kind_tree && info->text) {
+            info->nodeKind = item->node_kind;
+            info->operation = item->operation;
+            info->incomingChange = item->action;
+            info->localChange = item->reason;
+            info->oldVersion = recordedConflictVersion(item->src_left_version, metadata->pool);
+            info->newVersion = recordedConflictVersion(item->src_right_version, metadata->pool);
+        }
+    }
+    return NULL;
+}
+
+static void offerConflictChoice(struct ConflictChoices *choices, MSvnConflictAction action,
+                                svn_client_conflict_option_id_t id, const apr_array_header_t *options) {
+    for (int index = 0; index < options->nelts; index++) {
+        svn_client_conflict_option_t *option = APR_ARRAY_IDX(options, index, svn_client_conflict_option_t *);
+        if (library_svn_client_conflict_option_get_id(option) == id) {
+            choices->options[action] = option;
+            choices->info.actions |= UINT32_C(1) << action;
+            return;
+        }
+    }
+}
+
+static svn_error_t *describeConflictContent(struct ConflictChoices *choices, svn_client_conflict_t *conflict,
+                                             const apr_array_header_t *properties, const char *path,
+                                             svn_client_ctx_t *context, apr_pool_t *pool) {
+    MSvnConflictInfo *info = &choices->info;
+    if (info->text) {
+        SVN_ERR(library_svn_client_conflict_text_get_contents(&info->baseFile, &info->mineFile, &info->oldFile,
+            &info->incomingFile, conflict, pool, pool));
+        info->mime = library_svn_client_conflict_text_get_mime_type(conflict);
+        info->binary = info->mime && library_svn_mime_type_is_binary(info->mime);
+        if (info->canWrite && info->diskKind == svn_node_file && info->nodeKind == svn_node_file) {
+            apr_array_header_t *options = NULL;
+            SVN_ERR(library_svn_client_conflict_text_get_resolution_options(&options, conflict, context, pool, pool));
+            if (info->binary) {
+                // The full local option reinstalls the saved mine artifact if
+                // SVN has one. Without an artifact it uses the current file.
+                if (!info->mineFile) offerConflictChoice(choices, MSvnKeepFile, svn_client_conflict_option_working_text, options);
+                const char *parent = library_svn_dirent_dirname(path, pool);
+                if (info->incomingFile && conflictPathIsSafe(parent, info->incomingFile, pool) &&
+                    conflictDiskKind(info->incomingFile) == svn_node_file) {
+                    offerConflictChoice(choices, MSvnTakeFile, svn_client_conflict_option_incoming_text, options);
+                }
+                if (info->oldFile && conflictPathIsSafe(parent, info->oldFile, pool) &&
+                    conflictDiskKind(info->oldFile) == svn_node_file) {
+                    offerConflictChoice(choices, MSvnTakeBaseFile, svn_client_conflict_option_base_text, options);
+                }
+            } else {
+                offerConflictChoice(choices, MSvnFinishText, svn_client_conflict_option_merged_text, options);
+            }
+        }
+    }
+    if (properties && properties->nelts) {
+        if (!info->text && !info->tree) info->rejectFile = library_svn_client_conflict_prop_get_reject_abspath(conflict);
+        bool editable = (info->diskKind == svn_node_dir || info->diskKind == svn_node_file) &&
+            info->diskKind == info->nodeKind;
+        MSvnConflictedProperty *values = library_apr_palloc(pool, properties->nelts * sizeof(*values));
+        for (int index = 0; index < properties->nelts; index++) {
+            const char *name = APR_ARRAY_IDX(properties, index, const char *);
+            const svn_string_t *base, *working, *previous, *incoming;
+            SVN_ERR(library_svn_client_conflict_prop_get_propvals(&base, &working, &previous, &incoming, conflict, name, pool));
+            if (editable) SVN_ERR(getWorkingProperty(&working, path, name, context, pool));
+            values[index] = (MSvnConflictedProperty){name, conflictPropertyValue(base), conflictPropertyValue(working),
+                conflictPropertyValue(previous), conflictPropertyValue(incoming)};
+        }
+        info->properties = values;
+        info->propertyCount = properties->nelts;
+        if (info->canWrite && editable) {
+            apr_array_header_t *options = NULL;
+            SVN_ERR(library_svn_client_conflict_prop_get_resolution_options(&options, conflict, context, pool, pool));
+            offerConflictChoice(choices, MSvnKeepProperty, svn_client_conflict_option_merged_text, options);
+            offerConflictChoice(choices, MSvnTakeProperty, svn_client_conflict_option_incoming_text, options);
+        }
+    }
+    return NULL;
+}
+
+struct IncomingDirectory {
+    const char *target;
+    apr_array_header_t *paths;
+    const char *overlap;
+};
+
+static svn_error_t *inspectIncomingChild(void *baton, const char *path, const svn_dirent_t *entry,
+    const svn_lock_t *lock, const char *base, const char *externalParent, const char *externalTarget, apr_pool_t *pool) {
+    if (!*path) return NULL;
+    struct IncomingDirectory *directory = baton;
+    const char *child = library_svn_dirent_join(directory->target, path, pool);
+    if ((entry->kind != svn_node_file && entry->kind != svn_node_dir) ||
+        !conflictPathIsSafe(directory->target, child, pool) || conflictDiskKind(child) != svn_node_none) {
+        if (!directory->overlap) directory->overlap = library_apr_pstrdup(directory->paths->pool, path);
+    }
+    *(const char **)library_apr_array_push(directory->paths) = library_apr_pstrdup(directory->paths->pool, path);
+    return NULL;
+}
+
+static svn_error_t *describeConflictTree(struct ConflictChoices *choices, svn_client_conflict_t *conflict,
+                                        const char *path, bool details, svn_client_ctx_t *context, apr_pool_t *pool) {
+    MSvnConflictInfo *info = &choices->info;
+    const char *offline = NULL;
+    SVN_ERR(library_svn_client_conflict_tree_get_description(&offline, &info->localDescription, conflict, context, pool, pool));
+    info->incomingDescription = offline;
+    info->operation = library_svn_client_conflict_get_operation(conflict);
+    info->incomingChange = library_svn_client_conflict_get_incoming_change(conflict);
+    info->localChange = library_svn_client_conflict_get_local_change(conflict);
+    info->nodeKind = library_svn_client_conflict_tree_get_victim_node_kind(conflict);
+    svn_node_kind_t oldKind, newKind;
+    SVN_ERR(library_svn_client_conflict_get_repos_info(&info->repository, NULL, conflict, pool, pool));
+    SVN_ERR(library_svn_client_conflict_get_incoming_old_repos_location(&info->oldVersion.path,
+        &info->oldVersion.revision, &oldKind, conflict, pool, pool));
+    SVN_ERR(library_svn_client_conflict_get_incoming_new_repos_location(&info->newVersion.path,
+        &info->newVersion.revision, &newKind, conflict, pool, pool));
+    info->oldVersion.kind = oldKind;
+    info->newVersion.kind = newKind;
+    if (!details) return NULL;
+    SVN_ERR(library_svn_client_conflict_tree_get_details(conflict, context, pool));
+    SVN_ERR(library_svn_client_conflict_tree_get_description(&info->incomingDescription, &info->localDescription,
+        conflict, context, pool, pool));
+    if (!info->canWrite || info->operation != svn_wc_operation_update ||
+        info->nodeKind != svn_node_dir || info->diskKind != svn_node_dir) return NULL;
+
+    struct ConflictStatus scope = {.target = path, .scanChildren = true};
+    SVN_ERR(scanConflictStatus(&scope, context, pool));
+    if (scope.unsafe) return NULL;
+
+    apr_array_header_t *options = NULL;
+    SVN_ERR(library_svn_client_conflict_tree_get_resolution_options(&options, conflict, context, pool, pool));
+    if (info->incomingChange == svn_wc_conflict_action_delete && info->localChange == svn_wc_conflict_reason_edited &&
+        info->oldVersion.path && info->newVersion.path && strcmp(info->oldVersion.path, info->newVersion.path) == 0 &&
+        oldKind == svn_node_dir && newKind == svn_node_none &&
+        SVN_IS_VALID_REVNUM(info->oldVersion.revision) && info->newVersion.revision > info->oldVersion.revision &&
+        scope.item.node_status == svn_wc_status_added && scope.item.copied &&
+        strcmp(offline, info->incomingDescription) != 0) {
+        // Authz failures can leave the generic description intact even after get_details
+        // succeeds. Require evidence of new detail as well as the explicit no-move option.
+        offerConflictChoice(choices, MSvnKeepDirectory, svn_client_conflict_option_incoming_delete_ignore, options);
+    }
+    if (info->incomingChange == svn_wc_conflict_action_add && oldKind == svn_node_none && info->propertyCount == 0 &&
+        newKind == svn_node_dir && info->repository && info->newVersion.path &&
+        SVN_IS_VALID_REVNUM(info->newVersion.revision) &&
+        ((info->localChange == svn_wc_conflict_reason_added && scope.item.node_status == svn_wc_status_replaced) ||
+         (info->localChange == svn_wc_conflict_reason_unversioned && scope.item.node_status == svn_wc_status_deleted))) {
+        offerConflictChoice(choices, MSvnMergeDirectories, svn_client_conflict_option_incoming_added_dir_merge, options);
+        if (!choices->options[MSvnMergeDirectories]) return NULL;
+        struct IncomingDirectory incoming = {path, library_apr_array_make(pool, 16, sizeof(const char *)), NULL};
+        const char *url = library_svn_path_url_add_component2(info->repository, info->newVersion.path, pool);
+        const svn_opt_revision_t revision = readRevision(info->newVersion.revision);
+        SVN_ERR(library_svn_client_list4(url, &revision, &revision, NULL, svn_depth_infinity, SVN_DIRENT_KIND,
+            FALSE, FALSE, inspectIncomingChild, &incoming, context, pool));
+        if (incoming.overlap) {
+            info->overlapPath = incoming.overlap;
+            choices->options[MSvnMergeDirectories] = NULL;
+            info->actions &= ~(UINT32_C(1) << MSvnMergeDirectories);
+        }
+        choices->incomingChildren = incoming.paths;
+        info->incomingChildren = (const char *const *)incoming.paths->elts;
+        info->incomingChildCount = incoming.paths->nelts;
+    }
+    return NULL;
+}
+
+static svn_error_t *conflictChanged(void) {
+    return library_svn_error_create(SVN_ERR_WC_PATH_UNEXPECTED_STATUS, NULL,
+                                     "The conflict has changed. Review the current status and try again.");
+}
+
+static bool conflictVersionsEqual(const MSvnConflictVersion *a, const MSvnConflictVersion *b) {
+    return a->revision == b->revision && a->kind == b->kind &&
+        (a->path && b->path ? strcmp(a->path, b->path) == 0 : a->path == b->path);
+}
+
+static svn_error_t *checkTreeAfterRepositoryRead(const char *path, const MSvnConflictInfo *info,
+                                                svn_client_ctx_t *context, apr_pool_t *pool) {
+    struct ConflictStatus scope = {.target = path, .scanChildren = true};
+    SVN_ERR(scanConflictStatus(&scope, context, pool));
+    if (scope.unsafe || !scope.item.conflicted || scope.item.node_status != info->nodeStatus ||
+        scope.item.revision != info->revision || conflictDiskKind(path) != info->diskKind) return conflictChanged();
+    svn_client_conflict_t *current = NULL;
+    svn_boolean_t tree = FALSE;
+    SVN_ERR(library_svn_client_conflict_get(&current, path, context, pool, pool));
+    SVN_ERR(library_svn_client_conflict_get_conflicted(NULL, NULL, &tree, current, pool, pool));
+    if (!tree || library_svn_client_conflict_get_operation(current) != info->operation ||
+        library_svn_client_conflict_get_incoming_change(current) != info->incomingChange ||
+        library_svn_client_conflict_get_local_change(current) != info->localChange ||
+        library_svn_client_conflict_tree_get_victim_node_kind(current) != info->nodeKind) return conflictChanged();
+    MSvnConflictVersion old, new;
+    svn_node_kind_t oldKind, newKind;
+    SVN_ERR(library_svn_client_conflict_get_incoming_old_repos_location(&old.path, &old.revision, &oldKind, current, pool, pool));
+    SVN_ERR(library_svn_client_conflict_get_incoming_new_repos_location(&new.path, &new.revision, &newKind, current, pool, pool));
+    old.kind = oldKind;
+    new.kind = newKind;
+    return conflictVersionsEqual(&old, &info->oldVersion) && conflictVersionsEqual(&new, &info->newVersion) ? NULL : conflictChanged();
+}
+
+static svn_error_t *restoreMergedDirectoryChildren(const char *path, const apr_array_header_t *children,
+                                                     svn_client_ctx_t *context, apr_pool_t *pool) {
+    apr_pool_t *scratch = library_svn_pool_create_ex(pool, NULL);
+    svn_error_t *error = NULL;
+    for (int index = 0; index < children->nelts && !error; index++) {
+        library_apr_pool_clear(scratch);
+        const char *child = library_svn_dirent_join(path, APR_ARRAY_IDX(children, index, const char *), scratch);
+        if (!conflictPathIsSafe(path, child, scratch)) { error = conflictChanged(); break; }
+        struct ConflictStatus status = {.target = child};
+        error = scanConflictStatus(&status, context, scratch);
+        if (error || status.unsafe || status.item.conflicted || !status.item.versioned) {
+            if (!error) error = conflictChanged();
+            break;
+        }
+        if (conflictDiskKind(child) == svn_node_none && status.item.node_status == svn_wc_status_missing) {
+            apr_array_header_t *paths = library_apr_array_make(scratch, 1, sizeof(const char *));
+            *(const char **)library_apr_array_push(paths) = child;
+            error = library_svn_client_revert4(paths, svn_depth_empty, NULL, FALSE, FALSE, TRUE, context, scratch);
+        }
+    }
+    library_apr_pool_destroy(scratch);
+    return error;
+}
+#endif
+
+int MSvnVisitConflict(const char *root, const char *path, int details, MSvnConflictAction action,
+                      const char *property, MSvnAuthentication authentication, MSvnReadCancellation cancellation,
+                      int (*receive)(void *, const MSvnConflictInfo *), void *baton,
+                      char *message, size_t messageSize) {
+    if (!loadLibrary(message, messageSize)) return -1;
+#if __has_include(<subversion-1/svn_client.h>) && __has_include(<apr.h>)
+    apr_pool_t *pool = library_svn_pool_create_ex(NULL, NULL);
+    root = library_svn_dirent_canonicalize(root, pool);
+    path = library_svn_dirent_canonicalize(path, pool);
+    svn_client_ctx_t *context = NULL;
+    struct ConflictChoices choices = {0};
+    MSvnConflictInfo *info = &choices.info;
+    svn_error_t *error = createContext(&context, pool);
+    const char *actualRoot = NULL;
+    if (!error && !conflictPathIsSafe(root, path, pool)) error = conflictChanged();
+    if (!error) error = library_svn_client_get_wc_root(&actualRoot, path, context, pool, pool);
+    if (!error && strcmp(root, actualRoot) != 0) error = conflictChanged();
+    struct ConflictStatus status = {.target = path};
+    if (!error) error = scanConflictStatus(&status, context, pool);
+    if (!error) {
+        // A file under a switched directory may not itself carry the switched flag.
+        for (const char *parent = path; !status.unsafe && strcmp(parent, root) != 0;) {
+            parent = library_svn_dirent_dirname(parent, pool);
+            if (strcmp(parent, root) == 0) break;
+            struct ConflictStatus ancestor = {.target = parent};
+            error = scanConflictStatus(&ancestor, context, pool);
+            if (error) break;
+            status.unsafe = ancestor.unsafe;
+        }
+    }
+    svn_client_conflict_t *conflict = NULL;
+    apr_array_header_t *properties = NULL;
+    if (!error) error = library_svn_client_conflict_get(&conflict, path, context, pool, pool);
+    if (!error) error = library_svn_client_conflict_get_conflicted(&info->text, &properties, &info->tree, conflict, pool, pool);
+    if (!error) {
+        info->diskKind = conflictDiskKind(path);
+        info->nodeKind = status.item.kind;
+        info->nodeStatus = status.item.node_status;
+        info->revision = status.item.revision;
+        info->canWrite = status.item.conflicted && !status.unsafe;
+        configureAuthentication(context, &authentication, pool);
+        context->cancel_func = cancelRepositoryRead;
+        context->cancel_baton = &cancellation;
+        error = cancelRepositoryRead(&cancellation);
+    }
+    if (!error) error = describeConflictContent(&choices, conflict, properties, path, context, pool);
+    if (!error && ((info->text && info->tree) || (info->propertyCount && (info->text || info->tree)))) {
+        // The singular conflict getters can select the text descriptor before
+        // the others. Read the WC descriptors for type-specific paths and metadata.
+        struct ConflictMetadata metadata = {info, pool};
+        error = library_svn_client_info4(path, NULL, NULL, svn_depth_empty, FALSE, TRUE, FALSE, NULL,
+                                         receiveConflictMetadata, &metadata, context, pool);
+    }
+    if (!error && info->tree && !info->text) error = describeConflictTree(&choices, conflict, path, details != 0, context, pool);
+    svn_client_conflict_option_t *option = NULL;
+    if (!error && action != MSvnInspectConflict) {
+        if (action >= MSvnKeepProperty && action <= MSvnTakeBaseFile) option = choices.options[action];
+        if (!option) error = conflictChanged();
+        if (!error && (action == MSvnKeepProperty || action == MSvnTakeProperty)) {
+            bool found = false;
+            for (size_t i = 0; property && *property && i < info->propertyCount; i++) {
+                if (strcmp(property, info->properties[i].name) != 0) continue;
+                found = true;
+                if (action == MSvnKeepProperty) {
+                    // Mine-full restores the recorded value from when the
+                    // conflict arose. Keep the exact current value instead.
+                    MSvnPropertyValue working = info->properties[i].working;
+                    const svn_string_t *value = working.present ? library_svn_string_ncreate(working.bytes, working.size, pool) : NULL;
+                    library_svn_client_conflict_option_set_merged_propval(option, value);
+                }
+                break;
+            }
+            if (!found) error = conflictChanged();
+        }
+    }
+    if (!error && (action == MSvnKeepDirectory || action == MSvnMergeDirectories))
+        error = checkTreeAfterRepositoryRead(path, info, context, pool);
+    if (!error) error = cancelRepositoryRead(&cancellation);
+    if (!error && receive(baton, info)) error = conflictChanged();
+    if (!error && option) {
+        switch (action) {
+            case MSvnKeepProperty: case MSvnTakeProperty:
+                error = library_svn_client_conflict_prop_resolve(conflict, property, option, context, pool);
+                break;
+            case MSvnFinishText: case MSvnKeepFile: case MSvnTakeFile: case MSvnTakeBaseFile:
+                error = library_svn_client_conflict_text_resolve(conflict, option, context, pool);
+                break;
+            case MSvnKeepDirectory: case MSvnMergeDirectories:
+                error = library_svn_client_conflict_tree_resolve(conflict, option, context, pool);
+                if (!error && action == MSvnMergeDirectories && info->localChange == svn_wc_conflict_reason_unversioned)
+                    error = restoreMergedDirectoryChildren(path, choices.incomingChildren, context, pool);
+                break;
+            default: break;
+        }
+    }
+    const int result = error ? -1 : 0;
     if (error) reportError(error, message, messageSize);
     library_apr_pool_destroy(pool);
     return result;

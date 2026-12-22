@@ -172,6 +172,17 @@
         }
       }
     },
+    "A conflict remains inside the selected directory. Resolve it before committing the directory.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选目录内仍有冲突。请先处理冲突，再提交目录。"
+          }
+        }
+      }
+    },
     "A file already exists at the destination. Enter a folder path.": {
       "extractionState": "manual",
       "localizations": {
@@ -223,6 +234,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法通过此操作移除工作副本根目录的版本控制。"
+          }
+        }
+      }
+    },
+    "Absent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不存在"
           }
         }
       }
@@ -465,6 +487,17 @@
         }
       }
     },
+    "An enclosing directory has a tree conflict. Resolve it before committing items inside it.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上级目录存在树冲突。请先处理冲突，再提交目录内的项目。"
+          }
+        }
+      }
+    },
     "An external working copy is being written to. Try again after the operation finishes.": {
       "extractionState": "manual",
       "localizations": {
@@ -538,6 +571,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "应用"
+          }
+        }
+      }
+    },
+    "Apply Incoming Deletion": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用传入的属性删除"
           }
         }
       }
@@ -637,6 +681,50 @@
           "stringUnit": {
             "state": "translated",
             "value": "后退"
+          }
+        }
+      }
+    },
+    "Back Up and Take Conflict Base…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份并采用冲突基线文件…"
+          }
+        }
+      }
+    },
+    "Back Up and Take Incoming File…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "备份并采用传入文件…"
+          }
+        }
+      }
+    },
+    "Base64 · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Base64 · %@"
+          }
+        }
+      }
+    },
+    "Binary File Conflict": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二进制文件冲突"
           }
         }
       }
@@ -754,6 +842,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "取消"
+          }
+        }
+      }
+    },
+    "Cancel Loading": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消加载"
           }
         }
       }
@@ -1363,6 +1462,17 @@
         }
       }
     },
+    "Combine the two directories. SVN will retain the paths on disk and bring in the verified incoming paths. Review the resulting working-copy status.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并两个目录。SVN 将保留磁盘上的路径，并加入已验证的传入路径。完成后请检查工作副本状态。"
+          }
+        }
+      }
+    },
     "Commit": {
       "extractionState": "manual",
       "localizations": {
@@ -1550,6 +1660,17 @@
         }
       }
     },
+    "Confirm Conflict Resolution": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认处理冲突"
+          }
+        }
+      }
+    },
     "Confirm SVN Operation": {
       "extractionState": "manual",
       "localizations": {
@@ -1638,6 +1759,17 @@
         }
       }
     },
+    "Copy Relative Path": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制相对路径"
+          }
+        }
+      }
+    },
     "Copy Repository URL": {
       "extractionState": "manual",
       "localizations": {
@@ -1711,6 +1843,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "未能更新所选目录"
+          }
+        }
+      }
+    },
+    "Could not acquire the working-copy write lock.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法获取工作副本写锁。"
           }
         }
       }
@@ -2122,6 +2265,17 @@
         }
       }
     },
+    "Delete or Move": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除或移动"
+          }
+        }
+      }
+    },
     "Deleted %@.": {
       "extractionState": "manual",
       "localizations": {
@@ -2298,6 +2452,17 @@
         }
       }
     },
+    "Edited": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已编辑"
+          }
+        }
+      }
+    },
     "Edit…": {
       "extractionState": "manual",
       "localizations": {
@@ -2316,6 +2481,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "空文件"
+          }
+        }
+      }
+    },
+    "Empty Value": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空值"
           }
         }
       }
@@ -2855,6 +3031,28 @@
         }
       }
     },
+    "Handle Conflict…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "处理冲突…"
+          }
+        }
+      }
+    },
+    "Handle Later": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稍后处理"
+          }
+        }
+      }
+    },
     "Hello, world!": {
       "extractionState": "manual",
       "localizations": {
@@ -2998,6 +3196,61 @@
         }
       }
     },
+    "Incoming Paths": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传入路径"
+          }
+        }
+      }
+    },
+    "Incoming Value": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传入值"
+          }
+        }
+      }
+    },
+    "Incoming change · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传入变更 · %@"
+          }
+        }
+      }
+    },
+    "Incoming path requires manual review · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要手动核查的传入路径 · %@"
+          }
+        }
+      }
+    },
+    "Incoming · ^/%@@%lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "传入 · ^/%1$@@%2$lld"
+          }
+        }
+      }
+    },
     "Inline diff": {
       "extractionState": "manual",
       "localizations": {
@@ -3060,6 +3313,61 @@
           "stringUnit": {
             "state": "translated",
             "value": "已标记的添加或删除仍保留在本地工作副本中。"
+          }
+        }
+      }
+    },
+    "Keep Current File…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留当前文件…"
+          }
+        }
+      }
+    },
+    "Keep Local Directory…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留本地目录…"
+          }
+        }
+      }
+    },
+    "Keep Local Value": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留本地值"
+          }
+        }
+      }
+    },
+    "Keep the current file and resolve its content conflict?": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留当前文件并结案其内容冲突？"
+          }
+        }
+      }
+    },
+    "Keep this directory and its contents. SVN may leave the directory scheduled for addition with history.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留此目录及其内容。SVN 可能仍将此目录标记为带历史的新增项。"
           }
         }
       }
@@ -3141,6 +3449,28 @@
         }
       }
     },
+    "Load Repository Details": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加载仓库详情"
+          }
+        }
+      }
+    },
+    "Load repository details to check for a supported directory action.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "加载仓库详情以检查可用的目录操作。"
+          }
+        }
+      }
+    },
     "Local Changes": {
       "extractionState": "manual",
       "localizations": {
@@ -3163,6 +3493,17 @@
         }
       }
     },
+    "Local Value": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地值"
+          }
+        }
+      }
+    },
     "Local contents were kept. Version status and ignore rules were updated.": {
       "extractionState": "manual",
       "localizations": {
@@ -3170,6 +3511,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "本地内容已保留，版本状态和忽略规则已更新。"
+          }
+        }
+      }
+    },
+    "Local items in this directory · %lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此目录下的本地项目数 · %lld"
+          }
+        }
+      }
+    },
+    "Local reason · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本地原因 · %@"
           }
         }
       }
@@ -3214,6 +3577,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "每页日志条数"
+          }
+        }
+      }
+    },
+    "MSvn will back up the current working file and replace its entire contents with the SVN conflict base.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MSvn 将备份当前工作文件，再用 SVN 冲突基线文件替换全部内容。"
+          }
+        }
+      }
+    },
+    "MSvn will back up the current working file and replace its entire contents with the incoming file.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MSvn 将备份当前工作文件，再用传入文件替换全部内容。"
           }
         }
       }
@@ -3335,6 +3720,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "合并冲突"
+          }
+        }
+      }
+    },
+    "Merge Directories…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并目录…"
           }
         }
       }
@@ -3522,6 +3918,28 @@
         }
       }
     },
+    "Moved Away": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移出"
+          }
+        }
+      }
+    },
+    "Moved Here": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已移入"
+          }
+        }
+      }
+    },
     "Name": {
       "extractionState": "manual",
       "localizations": {
@@ -3650,6 +4068,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "下一个匹配"
+          }
+        }
+      }
+    },
+    "No Baseline Value": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无可用基线值"
           }
         }
       }
@@ -3797,6 +4226,17 @@
         }
       }
     },
+    "Obstructed": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "被同路径对象阻挡"
+          }
+        }
+      }
+    },
     "Open Commit Window": {
       "extractionState": "manual",
       "localizations": {
@@ -3859,6 +4299,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开引导…"
+          }
+        }
+      }
+    },
+    "Open Merge Editor…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开合并编辑器…"
           }
         }
       }
@@ -3947,6 +4398,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "操作完成 · r%lld"
+          }
+        }
+      }
+    },
+    "Operation · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "引发冲突的操作 · %@"
           }
         }
       }
@@ -4116,6 +4578,28 @@
         }
       }
     },
+    "Previous Repository Value": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仓库原值"
+          }
+        }
+      }
+    },
+    "Previous · ^/%@@%lld": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "变更前 · ^/%1$@@%2$lld"
+          }
+        }
+      }
+    },
     "Properties Modified": {
       "extractionState": "manual",
       "localizations": {
@@ -4134,6 +4618,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "属性"
+          }
+        }
+      }
+    },
+    "Property Absent": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "属性不存在"
+          }
+        }
+      }
+    },
+    "Process the content conflict first to check repository details for this tree conflict.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先处理内容冲突，再查看此树冲突的仓库详情。"
+          }
+        }
+      }
+    },
+    "Property Conflict · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "属性冲突 · %@"
           }
         }
       }
@@ -4768,6 +5285,28 @@
         }
       }
     },
+    "Review Conflicts…": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检查冲突…"
+          }
+        }
+      }
+    },
+    "Review the paths and changes above in Finder or in SVN, then refresh. SVN has no verified directory action for this state.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在 Finder 或 SVN 中检查上述路径和变更，再刷新。当前状态没有通过验证的目录操作。"
+          }
+        }
+      }
+    },
     "Revision": {
       "extractionState": "manual",
       "localizations": {
@@ -4922,6 +5461,17 @@
         }
       }
     },
+    "SVN Conflict": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SVN 冲突"
+          }
+        }
+      }
+    },
     "SVN Credentials": {
       "extractionState": "manual",
       "localizations": {
@@ -5050,6 +5600,39 @@
           "stringUnit": {
             "state": "translated",
             "value": "SVN 未提供这次冲突的完整文本版本。"
+          }
+        }
+      }
+    },
+    "SVN has no applicable content action for this item. Inspect the working file and refresh the status.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SVN 当前没有适用于此项的内容处理操作。请检查工作文件并刷新状态。"
+          }
+        }
+      }
+    },
+    "SVN node · %@   On disk · %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SVN 节点 · %1$@   磁盘对象 · %2$@"
+          }
+        }
+      }
+    },
+    "SVN reports no remaining conflicts on this path.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SVN 报告此路径已无待处理的冲突。"
           }
         }
       }
@@ -5424,6 +6007,17 @@
         }
       }
     },
+    "Show Backup in Finder": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 Finder 中显示备份"
+          }
+        }
+      }
+    },
     "Show in Finder": {
       "extractionState": "manual",
       "localizations": {
@@ -5666,6 +6260,17 @@
         }
       }
     },
+    "Symbolic Link": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "符号链接"
+          }
+        }
+      }
+    },
     "Symbolic link → %@": {
       "extractionState": "manual",
       "localizations": {
@@ -5695,6 +6300,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "目标分支地址"
+          }
+        }
+      }
+    },
+    "Text Conflict": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文本冲突"
           }
         }
       }
@@ -5739,6 +6355,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "目标路径的位置已变化，请重新选择后再签出。"
+          }
+        }
+      }
+    },
+    "The conflict has changed. Review the current status and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "冲突状态已变化。请检查当前状态后重试。"
           }
         }
       }
@@ -6403,6 +7030,17 @@
         }
       }
     },
+    "Tree Conflict": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "树冲突"
+          }
+        }
+      }
+    },
     "Undo": {
       "extractionState": "manual",
       "localizations": {
@@ -6432,6 +7070,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "撤销 ⌘Z"
+          }
+        }
+      }
+    },
+    "Unknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未知"
           }
         }
       }
@@ -6674,6 +7323,17 @@
           "stringUnit": {
             "state": "translated",
             "value": "使用冲突块"
+          }
+        }
+      }
+    },
+    "Use Incoming Value": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "采用传入值"
           }
         }
       }
@@ -6938,6 +7598,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "已更新工作副本。提交后会同步到仓库。"
+          }
+        }
+      }
+    },
+    "Working file backup: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作文件备份：%@"
+          }
+        }
+      }
+    },
+    "Working-Copy Base": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作副本基线值"
           }
         }
       }

@@ -71,6 +71,7 @@ struct SVNHistoryComparisonView: View {
         }
         .padding(16)
         .frame(minWidth: 790, minHeight: 460)
+        .background(WindowFrameAnchor(role: "historyComparison"))
     }
 
     private func line(_ index: Int?, in lines: [SVNTextComparison.Line]) -> some View {
@@ -167,6 +168,7 @@ struct SVNFileHistoryView: View {
             }
             .padding(16)
             .frame(minWidth: 480, minHeight: 160)
+            .background(WindowFrameAnchor(role: "annotation"))
         }
     }
 

@@ -26,6 +26,7 @@ final class WorkingCopyOperationPanel: NSPanel, NSWindowDelegate {
     private var closeHandler: (@MainActor () -> Void)?
     private var refreshHandler: (@MainActor () -> Void)?
     private var mergePanel: SVNMergePanel?
+    private var conflictPanel: SVNToolsPanel?
 
     func chooseCommitAction(operation: WorkingCopyOperation, repository: URL, detail: String? = nil) async -> SVNCommitUpdateView.Choice {
         await withCheckedContinuation { continuation in
@@ -36,12 +37,13 @@ final class WorkingCopyOperationPanel: NSPanel, NSWindowDelegate {
                 finished = true
                 check?.cancel()
                 closeHandler = nil
+                finishRememberingFrame()
                 orderOut(nil)
                 continuation.resume(returning: choice)
             }
             @MainActor func showChoice(_ reason: String?) {
                 present(SVNCommitUpdateView(folder: operation.folder, detail: reason, finish: finish),
-                        size: NSSize(width: 560, height: reason == nil ? 135 : 230), closable: true)
+                        role: "commitCheck", size: NSSize(width: 560, height: reason == nil ? 135 : 230), closable: true)
             }
             closeHandler = { finish(.cancel) }
             showChoice(detail)
@@ -56,14 +58,16 @@ final class WorkingCopyOperationPanel: NSPanel, NSWindowDelegate {
     }
 
     func confirmCommit(repositoryAddress: URL, draft: SVNCommitDraft,
+                       conflictAccess: SVNConflictAccess,
                        recentMessages: @escaping () -> [String]) async -> WorkingCopyOperation.Selection? {
         return await withCheckedContinuation { continuation in
             var finished = false
             @MainActor func finish(_ selection: WorkingCopyOperation.Selection?) {
-                guard !finished, mergePanel == nil else { return }
+                guard !finished, mergePanel == nil, conflictPanel == nil else { return }
                 finished = true
                 closeHandler = nil
                 refreshHandler = nil
+                finishRememberingFrame()
                 orderOut(nil)
                 continuation.resume(returning: selection)
             }
@@ -73,10 +77,10 @@ final class WorkingCopyOperationPanel: NSPanel, NSWindowDelegate {
             refreshHandler = { Task { await draft.refresh() } }
             present(SVNCommitView(draft: draft, repositoryAddress: repositoryAddress, recentMessages: recentMessages,
                                   showDiff: { [weak self] change in
-                                      self?.showDiff(change, draft: draft)
+                                      self?.showDiff(change, draft: draft, access: conflictAccess)
                                   },
                                   finish: finish),
-                    size: NSSize(width: 800, height: 570), closable: true)
+                    role: "commit", size: NSSize(width: 800, height: 570), closable: true)
         }
     }
 
@@ -126,34 +130,72 @@ final class WorkingCopyOperationPanel: NSPanel, NSWindowDelegate {
         super.sendEvent(event)
     }
 
-    private func showDiff(_ change: SVNChangedPath, draft: SVNCommitDraft) {
-        guard change.canOpenMergePreview, attachedSheet == nil else { return }
+    private func showDiff(_ change: SVNChangedPath, draft: SVNCommitDraft, access: SVNConflictAccess) {
+        guard change.canOpenCommitPreview, attachedSheet == nil else { return }
         if let mergePanel {
             mergePanel.makeKeyAndOrderFront(nil)
             return
         }
+        if let conflictPanel {
+            conflictPanel.makeKeyAndOrderFront(nil)
+            return
+        }
         guard !draft.isBusy else { return }
+        if change.state == MSvnPathConflicted {
+            let panel = SVNToolsPanel(title: language.text("SVN Conflict"), role: "conflict")
+            let model = SVNConflictModel(change: change, access: access, refreshCommit: { await draft.refreshAfterPreview() })
+            panel.isBusy = { [weak self] in model.busy || self?.mergePanel != nil }
+            panel.refresh = { Task { await model.refresh() } }
+            conflictPanel = panel
+            setPreviewOpen(true, draft: draft)
+            Task { [self, panel] in
+                await panel.present(SVNConflictView(model: model, editText: { [weak self, weak panel] conflict in
+                    guard let self, let panel else { return }
+                    showMerge(change, draft: draft, access: access, conflict: conflict) {
+                        panel.makeKeyAndOrderFront(nil)
+                        Task { await model.refresh() }
+                    }
+                    panel.orderOut(nil)
+                }, close: { [weak panel] in panel?.performClose(nil) }))
+                conflictPanel = nil
+                setPreviewOpen(false, draft: draft)
+                makeKeyAndOrderFront(nil)
+            }
+        } else {
+            showMerge(change, draft: draft, access: access) { [weak self] in
+                self?.setPreviewOpen(false, draft: draft)
+                self?.makeKeyAndOrderFront(nil)
+            }
+        }
+    }
+
+    private func setPreviewOpen(_ open: Bool, draft: SVNCommitDraft) {
+        draft.isMergeOpen = open
+        standardWindowButton(.closeButton)?.isEnabled = !open
+    }
+
+    private func showMerge(_ change: SVNChangedPath, draft: SVNCommitDraft, access: SVNConflictAccess,
+                           conflict: SVNConflict? = nil, onClose: @escaping () -> Void) {
         let display = screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1100, height: 720)
-        let panel = SVNMergePanel(change: change, folder: draft.operation.folder, display: display)
-        panel.onClose = { [weak self, weak panel] didWrite in
+        let panel = SVNMergePanel(change: change, folder: draft.operation.folder, display: display,
+                                  root: access.root, write: access.write, conflict: conflict)
+        panel.session.onWriteAttempt = { await draft.refreshAfterPreview() }
+        panel.onClose = { [weak self, weak panel] _ in
             guard let self, let panel else { return }
             panel.close()
             mergePanel = nil
-            draft.isMergeOpen = false
-            standardWindowButton(.closeButton)?.isEnabled = true
-            makeKeyAndOrderFront(nil)
-            if didWrite { Task { await draft.refresh() } }
+            onClose()
         }
         mergePanel = panel
-        draft.isMergeOpen = true
-        standardWindowButton(.closeButton)?.isEnabled = false
+        setPreviewOpen(true, draft: draft)
         panel.setFrameOrigin(NSPoint(x: display.midX - panel.frame.width / 2,
                                      y: display.midY - panel.frame.height / 2))
+        panel.rememberFrame(as: "mergeEditor")
         panel.makeKeyAndOrderFront(nil)
     }
 
     func showProgress(_ progress: SVNProgress) {
-        present(SVNProgressView(model: progress), size: NSSize(width: 730, height: 410), closable: false)
+        present(SVNProgressView(model: progress), role: "progress", size: NSSize(width: 730, height: 410), closable: false)
     }
 
     func awaitAcknowledgement(in progress: SVNProgress) async {
@@ -170,18 +212,20 @@ final class WorkingCopyOperationPanel: NSPanel, NSWindowDelegate {
         }
     }
 
-    private func present(_ view: some View, size: NSSize, closable: Bool) {
+    private func present(_ view: some View, role: String, size: NSSize, closable: Bool) {
+        finishRememberingFrame()
         if closable { styleMask.insert(.closable) } else { styleMask.remove(.closable) }
         styleMask.insert(.resizable)
         defaultButtonCell = nil
         initialFirstResponder = nil
         contentView = msvnHostingView(view, language: language)
         setContentSize(size)
-        show()
+        show(role: role)
     }
 
     private func prompt(views: [NSView], focus: NSView, button: String, validate: @escaping () -> Bool) async -> Bool {
         styleMask.insert(.closable)
+        finishRememberingFrame()
         styleMask.remove(.resizable)
         let cancelButton = NSButton(title: language.text("Cancel"), target: self, action: #selector(cancel))
         cancelButton.keyEquivalent = "\u{1B}"
@@ -220,17 +264,24 @@ final class WorkingCopyOperationPanel: NSPanel, NSWindowDelegate {
         }
     }
 
-    private func show() {
+    private func show(role: String? = nil) {
         if !hasBeenPlaced {
             placeOperationWindow()
             hasBeenPlaced = true
+        } else if let screen, !screen.visibleFrame.contains(frame) {
+            center()
         }
+        if let role { rememberFrame(as: role) }
         makeKeyAndOrderFront(nil)
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if let mergePanel {
             mergePanel.makeKeyAndOrderFront(nil)
+            return false
+        }
+        if let conflictPanel {
+            conflictPanel.makeKeyAndOrderFront(nil)
             return false
         }
         closeHandler?()

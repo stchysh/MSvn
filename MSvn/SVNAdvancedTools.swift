@@ -315,6 +315,7 @@ struct SVNAdvancedToolsView: View {
                 .padding(12)
             }
             .frame(minWidth: 855, minHeight: 570)
+            .background(WindowFrameAnchor(role: choice.chooseRevision ? "chooseRevision" : "chooseFolder"))
             .onDisappear { choice.loader.cancel() }
         }
         .alert(MSvnWindowTitle.make(language.text("Confirm SVN Operation")), isPresented: $confirm, presenting: pending) { job in

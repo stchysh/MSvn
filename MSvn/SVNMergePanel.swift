@@ -12,11 +12,16 @@ import SwiftUI
 
     let change: SVNChangedPath
     private let language: MSvnLanguage
+    private let root: URL
+    private let write: SVNConflictAccess.Write
+    private var expectedConflict: SVNConflict?
+    private var firstLoad = true
     let undo = UndoManager()
     private(set) var document: SVNMergeDocument?
     private(set) var comparison: SVNTextComparison?
     private(set) var isBusy = false
     private(set) var didWrite = false
+    var onWriteAttempt: (() async -> Void)?
     var error: String?
     var text = ""
     var ignoreWhitespace = false
@@ -25,9 +30,13 @@ import SwiftUI
 
     private var compared: ComparisonInput?
 
-    init(change: SVNChangedPath, language: MSvnLanguage) {
+    init(change: SVNChangedPath, language: MSvnLanguage, root: URL, write: @escaping SVNConflictAccess.Write,
+         conflict: SVNConflict?) {
         self.change = change
         self.language = language
+        self.root = root
+        self.write = write
+        expectedConflict = conflict
     }
 
     var canEdit: Bool { document?.working != nil }
@@ -54,9 +63,21 @@ import SwiftUI
         isBusy = true
         defer { isBusy = false }
         do {
-            let loaded = try await SVNWorker.runThrowing(language: language) { try SVNMergeDocument.open(change) }
+            let root = root
+            let initial = firstLoad ? expectedConflict : nil
+            firstLoad = false
+            let (loaded, conflict) = try await SVNWorker.runThrowing(language: language) {
+                let conflict = change.state == MSvnPathConflicted ? try SVNConflict.read(change.url, root: root) : nil
+                if let conflict {
+                    guard conflict.offers(MSvnFinishText), initial == nil || initial == conflict else {
+                        throw SVNConflict.changed
+                    }
+                }
+                return (try SVNMergeDocument.open(change), conflict)
+            }
             guard !Task.isCancelled else { return }
             document = loaded
+            expectedConflict = conflict
             text = loaded.working?.text ?? ""
             undo.removeAllActions()
             selectedBlock = 0
@@ -111,31 +132,64 @@ import SwiftUI
         guard let document, canEdit, !isBusy else { return false }
         if !isDirty { return true }
         let pending = text
+        let expected = expectedConflict
+        let root = root
+        let language = language
         isBusy = true
         defer { isBusy = false }
         do {
-            self.document = try await SVNWorker.runThrowing(language: language) { try document.save(pending) }
-            didWrite = true
+            try await write {
+                let saved = try await SVNWorker.runThrowing(language: language) {
+                    if let expected {
+                        guard try SVNConflict.read(document.url, root: root) == expected else { throw SVNConflict.changed }
+                    }
+                    return try document.save(pending)
+                }
+                self.document = saved
+                self.didWrite = true
+                if let expected {
+                    self.expectedConflict = try await SVNWorker.runThrowing(language: language) {
+                        let current = try SVNConflict.read(saved.url, root: root)
+                        guard expected.matchesAfterSavingFile(current) else { throw SVNConflict.changed }
+                        return current
+                    }
+                }
+            }
+            await onWriteAttempt?()
             error = nil
             return true
         } catch {
+            await onWriteAttempt?()
             self.error = error.localizedDescription
             return false
         }
     }
 
-    func markResolved() async {
+    @discardableResult
+    func markResolved() async -> Bool {
         guard canEdit, !isBusy, !SVNTextComparison.containsConflictMarkers(text),
-              await save(), let document else { return }
+              await save(), let document, let expected = expectedConflict else { return false }
+        let root = root
+        let language = language
         isBusy = true
         defer { isBusy = false }
         do {
-            try await SVNWorker.runThrowing(language: language) { try document.resolve() }
+            try await write {
+                try await SVNWorker.runThrowing(language: language) {
+                    try document.validateResolution()
+                    _ = try expected.resolve(MSvnFinishText, root: root)
+                }
+            }
             self.document = SVNMergeDocument(url: document.url, base: document.base, working: document.working, conflict: nil)
+            expectedConflict = nil
             didWrite = true
             error = nil
+            await onWriteAttempt?()
+            return true
         } catch {
+            await onWriteAttempt?()
             self.error = error.localizedDescription
+            return false
         }
     }
 }
@@ -146,10 +200,11 @@ final class SVNMergePanel: NSPanel, NSWindowDelegate {
     var onClose: ((Bool) -> Void)?
     override var undoManager: UndoManager? { session.undo }
 
-    init(change: SVNChangedPath, folder: URL, display: NSRect) {
+    init(change: SVNChangedPath, folder: URL, display: NSRect, root: URL, write: @escaping SVNConflictAccess.Write,
+         conflict: SVNConflict? = nil) {
         let language = MSvnLocalization.language
         self.language = language
-        session = SVNMergeSession(change: change, language: language)
+        session = SVNMergeSession(change: change, language: language, root: root, write: write, conflict: conflict)
         super.init(contentRect: NSRect(origin: .zero, size: NSSize(width: min(1120, display.width - 40),
                                                                   height: min(710, display.height - 45))),
                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -223,7 +278,7 @@ final class SVNMergePanel: NSPanel, NSWindowDelegate {
         alert.addButton(withTitle: language.text("Mark Resolved"))
         alert.addButton(withTitle: language.text("Cancel")).keyEquivalent = "\u{1B}"
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        Task { await session.markResolved() }
+        Task { if await session.markResolved() { finish() } }
     }
 
     private func finish() {

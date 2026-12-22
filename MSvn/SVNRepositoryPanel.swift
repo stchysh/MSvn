@@ -51,10 +51,12 @@ final class SVNRepositoryPanel: NSPanel, NSWindowDelegate {
     private var closed: CheckedContinuation<Void, Never>?
     private var loader: SVNRepositoryLoader?
     private var refresh: (() -> Void)?
+    private let role: String
     private var loginPanel: WorkingCopyOperationPanel?
 
     init(folder: URL, location: SVNRepositoryLocation, settings: MSvnSettings, showLog: Bool,
          fileAction: FinderSVNRequest.Action? = nil) {
+        role = showLog ? "log" : (fileAction ?? .browse).rawValue
         super.init(contentRect: NSRect(x: 0, y: 0, width: 980, height: 650),
                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         switch fileAction {
@@ -94,6 +96,7 @@ final class SVNRepositoryPanel: NSPanel, NSWindowDelegate {
         await withCheckedContinuation { continuation in
             closed = continuation
             placeOperationWindow()
+            rememberFrame(as: role)
             makeKeyAndOrderFront(nil)
         }
         await loader?.waitForRead()

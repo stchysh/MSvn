@@ -157,7 +157,10 @@ private final class SVNFilePreviewWindow: NSWindow, NSWindowDelegate {
         let view = msvnHostingView(SVNFilePreviewView(preview: file, close: { [weak self] in self?.performClose(nil) }))
         view.sizingOptions = [.minSize]
         contentView = view
-        if firstPresentation { placeOperationWindow() }
+        if firstPresentation {
+            placeOperationWindow()
+            rememberFrame(as: "filePreview")
+        }
         if isMiniaturized { deminiaturize(nil) }
         makeKeyAndOrderFront(nil)
     }

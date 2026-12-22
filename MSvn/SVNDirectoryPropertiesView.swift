@@ -149,6 +149,7 @@ private struct SVNPropertyValueEditor: View {
         }
         .padding(16)
         .frame(width: 550)
+        .background(WindowFrameAnchor(role: "propertyEditor"))
     }
 }
 #endif

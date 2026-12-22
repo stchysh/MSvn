@@ -169,10 +169,14 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
         return try await work()
     }
 
-    private func whileWriting<Value>(root: URL, _ work: @MainActor () async throws -> Value) async throws -> Value {
+    private func whileWriting<Value>(root: URL, requireLock: Bool = false,
+                                     _ work: @MainActor () async throws -> Value) async throws -> Value {
         let descriptor = MSvnClaimWorkingWrite(SVNWorkingCopyDirectory.writeLockPath(in: root))
         guard descriptor != -2 else {
             throw CheckoutRequest.Failure(message: MSvnLocalization.text("This working copy is being written to. Try again after the operation finishes."))
+        }
+        guard !requireLock || descriptor >= 0 else {
+            throw CheckoutRequest.Failure(message: MSvnLocalization.text("Could not acquire the working-copy write lock."))
         }
         defer {
             if descriptor >= 0 { close(descriptor) }
@@ -232,7 +236,7 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
             return .failure
         }
 
-        let panel = SVNToolsPanel(title: MSvnLocalization.text("Available SVN Tools"))
+        let panel = SVNToolsPanel(title: MSvnLocalization.text("Available SVN Tools"), role: request.action.rawValue)
         panel.setContentSize(NSSize(width: 470, height: 380))
         await panel.present(SVNAvailableToolsView(target: item.url, tools: tools, open: { action in
             self.handleFinderRequest(.init(action: action, folder: item.url, workingCopyRoot: root))
@@ -267,7 +271,7 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
         case .revert: title = MSvnLocalization.text("Revert Local Changes")
         default: title = MSvnLocalization.text("View Working Copy Changes")
         }
-        let panel = SVNToolsPanel(title: title)
+        let panel = SVNToolsPanel(title: title, role: request.action.rawValue)
         let close: () -> Void = { [weak panel] in panel?.performClose(nil) }
         if request.action == .add {
             let model = SVNAddModel(target: item.url, root: root, recursive: item.isDirectory) { [weak panel] work in
@@ -277,7 +281,9 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
             panel.isBusy = { model.busy }
             panel.refresh = { Task { await model.refresh() } }
             panel.setContentSize(NSSize(width: 700, height: 460))
-            await panel.present(SVNAddView(model: model, close: close))
+            await panel.present(SVNAddView(model: model, openIgnore: { action, target in
+                self.handleFinderRequest(.init(action: action, folder: target, workingCopyRoot: root))
+            }, close: close))
             return .success
         }
         if request.action == .cleanup {
@@ -410,7 +416,7 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
             return .failure
         }
 
-        let panel = SVNToolsPanel(title: title)
+        let panel = SVNToolsPanel(title: title, role: request.action.rawValue)
         let model = SVNAdvancedToolModel(target: item.url, action: request.action, location: location, makeRepositoryLoader: { [weak panel] location in
             let reader = SVNRepositoryReader(location: location) { [weak panel] username, retrying in
                 guard let panel else { return nil }
@@ -731,6 +737,15 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
         let repository = location.root
 
         let session = SVNAuthentication.Session()
+        let conflictAccess = SVNConflictAccess(root: root, repository: repository, session: session,
+            prompt: { username, retrying in
+                let login = WorkingCopyOperationPanel(title: MSvnLocalization.text("SVN Conflict"), folder: folder)
+                defer { login.close() }
+                return await login.requestCredentials(for: repository, suggestedUsername: username, retrying: retrying)
+            }, authorizeRepository: { try await self.toolRepositoryAccess(repository) },
+            write: { operation in
+                try await self.whileWriting(root: root, requireLock: true, operation)
+            })
         let draft = isCommit ? SVNCommitDraft(operation: lookup, root: root, showUnversioned: settings.showUnversionedAtCommit,
             rowAction: { action, row in
                 try await self.performCommitRowAction(action, row: row, root: root, repository: repository, session: session)
@@ -756,6 +771,7 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
             var selection: WorkingCopyOperation.Selection?
             if committing {
                 guard let draft, let confirmed = await panel.confirmCommit(repositoryAddress: location.address, draft: draft,
+                    conflictAccess: conflictAccess,
                     recentMessages: { [commitHistory] in commitHistory.messages(for: repository) }) else { return .cancelled }
                 selection = confirmed
             }
@@ -789,6 +805,21 @@ final class FinderCheckoutService: NSObject, NSApplicationDelegate {
                         .filter { !$0.isEmpty }.joined(separator: "\n")
                     action = .review
                     continue
+                case .finished(_, true, let warning) where !committing:
+                    var review = false
+                    progress.reviewConflicts = {
+                        review = true
+                        progress.dismiss?()
+                    }
+                    let completion = await finishWorkingCopyOperation(outcome, selection: nil, prepared: prepared,
+                        repository: repository, panel: panel, progress: progress)
+                    progress.reviewConflicts = nil
+                    if review {
+                        draft.updateNotice = [progress.summary, warning].filter { !$0.isEmpty }.joined(separator: "\n")
+                        action = .review
+                        continue
+                    }
+                    return completion
                 default: break
                 }
             }

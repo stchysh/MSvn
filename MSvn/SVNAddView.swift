@@ -9,8 +9,10 @@ import SwiftUI
     let target: URL
     let root: URL
     private let recursive: Bool
+    var directory: URL { recursive ? target : target.deletingLastPathComponent() }
     private let write: Write
     private var loaded = false
+    private var reloadPending = false
     private(set) var rows: [SVNChangedPath] = []
     private(set) var busy = false
     private(set) var error: String?
@@ -23,6 +25,14 @@ import SwiftUI
         self.root = root
         self.recursive = recursive
         self.write = write
+    }
+
+    func workingCopyChanged() {
+        if busy {
+            reloadPending = true
+        } else {
+            Task { await refresh() }
+        }
     }
 
     func refresh() async {
@@ -61,6 +71,13 @@ import SwiftUI
     }
 
     private func load() async {
+        repeat {
+            reloadPending = false
+            await readCandidates()
+        } while reloadPending
+    }
+
+    private func readCandidates() async {
         let target = target
         let recursive = recursive
         do {
@@ -80,23 +97,46 @@ struct SVNAddView: View {
     @Environment(\.msvnLanguage) private var language
 
     @Bindable var model: SVNAddModel
+    let openIgnore: (FinderSVNRequest.Action, URL) -> Void
     let close: () -> Void
+    @State private var filePreview: SVNFilePreview?
     @State private var selectedPath: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(model.target.path(percentEncoded: false))
-                .font(.headline)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
+            HStack {
+                Text(model.target.path(percentEncoded: false))
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                Button { openFolder(model.directory) } label: {
+                    Label("Open Folder", systemImage: "folder")
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help("Open Folder")
+            }
             HStack {
                 Button("Select All") { model.checked = Set(model.rows.map(\.id)) }
                     .disabled(model.rows.isEmpty)
                 Button("Deselect All") { model.checked.removeAll() }
                     .disabled(model.checked.isEmpty)
                 Spacer()
-                Button("Refresh") { Task { await model.refresh() } }.help("F5")
+                Button("Manage Ignore Rules…") {
+                    if let row = row(for: selectedPath) {
+                        openIgnore(.ignore, row.url)
+                    } else {
+                        openIgnore(.ignoreRules, model.directory)
+                    }
+                }
+                Button { Task { await model.refresh() } } label: {
+                    HStack {
+                        Text("Refresh")
+                        Text(verbatim: "F5").foregroundStyle(.secondary)
+                    }
+                }
+                .keyboardShortcut(KeyEquivalent(Character(UnicodeScalar(NSF5FunctionKey)!)), modifiers: [])
             }
             .disabled(model.busy)
             Table(model.rows, selection: $selectedPath) {
@@ -114,10 +154,29 @@ struct SVNAddView: View {
                         .help(row.path)
                 }
             }
-            .svnPreviewFiles(String.self) { id in
-                guard !model.busy, let row = model.rows.first(where: { $0.id == id }) else { return nil }
-                return SVNFilePreview(change: row, in: model.root)
+            .contextMenu(forSelectionType: String.self) { ids in
+                if !model.busy, let item = row(for: ids.first) {
+                    if item.isDirectory {
+                        Button("Open Folder") { openFolder(item.url) }
+                    } else if let preview = SVNFilePreview(change: item, in: model.root) {
+                        Button("View File Contents") { filePreview = preview }
+                    }
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+                    Divider()
+                    Button("Manage Ignore Rules…") { openIgnore(.ignore, item.url) }
+                    Divider()
+                    Button("Copy Path") { copy(item.path) }
+                    Button("Copy Relative Path") { copy(item.relative(to: model.root)) }
+                }
+            } primaryAction: { ids in
+                guard !model.busy, let item = row(for: ids.first) else { return }
+                if item.isDirectory {
+                    openFolder(item.url)
+                } else {
+                    filePreview = SVNFilePreview(change: item, in: model.root)
+                }
             }
+            .svnFilePreview($filePreview)
             .overlay {
                 if model.rows.isEmpty && !model.busy && model.error == nil {
                     Text("No Items to Add").foregroundStyle(.secondary)
@@ -145,6 +204,24 @@ struct SVNAddView: View {
         .padding(18)
         .frame(minWidth: 540, minHeight: 340)
         .task { await model.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .svnWorkingCopyChanged)) { change in
+            guard let root = change.object as? URL, root.pathComponents == model.root.pathComponents else { return }
+            model.workingCopyChanged()
+        }
+    }
+
+    private func row(for path: String?) -> SVNChangedPath? {
+        guard let path else { return nil }
+        return model.rows.first { $0.id == path }
+    }
+
+    private func openFolder(_ url: URL) {
+        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: url.path(percentEncoded: false))
+    }
+
+    private func copy(_ path: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path, forType: .string)
     }
 }
 #endif

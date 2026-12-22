@@ -103,6 +103,60 @@ svn --config-dir "$config" -q propset svn:ignore bin "$staleCopy"
 cp "$fixture/second" "$staleCopy/new.txt"
 svn --config-dir "$config" -q add "$staleCopy/new.txt"
 
+conflictURL="file://${fixture// /%20}/conflict-repo"
+conflictCopy="$fixture/conflict-copy"
+conflictPeer="$fixture/conflict-peer"
+svnadmin create "$fixture/conflict-repo"
+svn --config-dir "$config" -q checkout "$conflictURL" "$conflictPeer"
+(
+    cd "$conflictPeer"
+    mkdir props gone moved
+    for item in same-text reverse-text pure-prop draft.txt unchecked.txt props/child gone/child moved/child; do
+        printf 'original\n' > "$item"
+    done
+    printf '\000before' > binary
+    svn --config-dir "$config" -q add --force .
+    svn --config-dir "$config" -q propset svn:mime-type application/octet-stream binary
+    svn --config-dir "$config" -q propset test:color base props same-text reverse-text pure-prop
+    svn --config-dir "$config" -q propset test:remove base props
+    svn --config-dir "$config" -q commit -m base
+)
+svn --config-dir "$config" -q checkout "$conflictURL" "$conflictCopy"
+(
+    cd "$conflictPeer"
+    svn --config-dir "$config" -q delete gone
+    svn --config-dir "$config" -q move moved relocated
+    mkdir same-dir obstruction overlap obstruction/incoming-nested
+    printf 'incoming\n' > same-dir/incoming
+    printf 'incoming nested\n' > obstruction/incoming-nested/child
+    printf 'incoming collision\n' > overlap/common
+    svn --config-dir "$config" -q add same-dir obstruction overlap
+    svn --config-dir "$config" -q propset test:color '' props
+    svn --config-dir "$config" -q propdel test:remove props
+    svn --config-dir "$config" -q propset test:color incoming same-text reverse-text pure-prop
+    printf 'incoming\n' > same-text
+    printf 'incoming\n' > reverse-text
+    printf '\000incoming' > binary
+    svn --config-dir "$config" -q commit -m incoming
+)
+(
+    cd "$conflictCopy"
+    mkdir same-dir obstruction overlap obstruction/local-nested
+    printf 'local addition\n' > same-dir/local
+    printf 'untracked\n' > same-dir/untracked
+    printf 'untracked nested\n' > obstruction/local-nested/child
+    printf 'local collision\n' > overlap/common
+    svn --config-dir "$config" -q add --depth empty same-dir
+    svn --config-dir "$config" -q add same-dir/local
+    svn --config-dir "$config" -q propset test:color local props same-text reverse-text pure-prop
+    svn --config-dir "$config" -q propset test:remove local props
+    for item in gone/child gone/untracked moved/child same-text reverse-text draft.txt unchecked.txt; do
+        printf 'local\n' > "$item"
+    done
+    printf '\000local' > binary
+    svn --config-dir "$config" -q update --accept postpone
+)
+
 maintenanceURL="file://${fixture// /%20}/maintenance-repo"
 maintenance="$fixture/maintenance"
 svnadmin create "$fixture/maintenance-repo"
@@ -174,6 +228,18 @@ svnserve --foreground --daemon --listen-host 127.0.0.1 --listen-port "$port" -r 
 server=$!
 register=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 trap 'kill "$server" 2>/dev/null || true; "$register" -u "$app"; if [[ -d "$sandboxApp" ]]; then "$register" -u "$sandboxApp"; fi; printf "Evidence %s\n" "$fixture"' EXIT
+/usr/bin/python3 -c '
+import socket, sys, time
+port = int(sys.argv[1])
+for _ in range(50):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.1):
+            break
+    except OSError:
+        time.sleep(0.1)
+else:
+    raise SystemExit("Temporary svnserve did not start")
+' "$port"
 remoteURL="svn://127.0.0.1:$port"
 for account in a b; do
     svn --config-dir "$config" --non-interactive --no-auth-cache -q checkout         --username "acceptance-$account" --password "temporary-$account" "$remoteURL/trunk" "$fixture/lock-$account"

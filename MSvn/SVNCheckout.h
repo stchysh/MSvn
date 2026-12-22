@@ -201,4 +201,44 @@ int MSvnCompareText(const char *left, size_t leftSize, const char *right, size_t
 int MSvnTextConflictPaths(const char *path, char **mine, char **incoming, char *message, size_t messageSize);
 int MSvnResolveTextConflict(const char *path, char *message, size_t messageSize);
 
+typedef enum {
+    MSvnInspectConflict,
+    MSvnKeepProperty, MSvnTakeProperty,
+    MSvnFinishText, MSvnKeepFile, MSvnTakeFile,
+    MSvnKeepDirectory, MSvnMergeDirectories, MSvnTakeBaseFile
+} MSvnConflictAction;
+
+typedef struct {
+    const char *name;
+    MSvnPropertyValue base, working, previous, incoming;
+} MSvnConflictedProperty;
+
+typedef struct {
+    const char *path;
+    long revision;
+    int kind;
+} MSvnConflictVersion;
+
+typedef struct {
+    int text, binary, tree, canWrite, diskKind, nodeKind;
+    int operation, incomingChange, localChange;
+    int nodeStatus;
+    long revision;
+    uint32_t actions;
+    const char *mime, *baseFile, *mineFile, *oldFile, *incomingFile, *rejectFile;
+    const char *localDescription, *incomingDescription, *repository, *overlapPath;
+    MSvnConflictVersion oldVersion, newVersion;
+    const MSvnConflictedProperty *properties;
+    size_t propertyCount;
+    const char *const *incomingChildren;
+    size_t incomingChildCount;
+} MSvnConflictInfo;
+
+// The receiver sees freshly read options and values immediately before a write.
+// Its pointers are borrowed. Return nonzero to leave the conflict untouched.
+int MSvnVisitConflict(const char *root, const char *path, int details, MSvnConflictAction action,
+                      const char *property, MSvnAuthentication authentication, MSvnReadCancellation cancellation,
+                      int (*receive)(void *, const MSvnConflictInfo *), void *baton,
+                      char *message, size_t messageSize);
+
 #endif

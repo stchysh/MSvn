@@ -41,7 +41,12 @@ import SwiftUI
     }
 
     func refresh() async {
-        guard !isBusy, !isMergeOpen else { return }
+        guard !isMergeOpen else { return }
+        await refreshAfterPreview()
+    }
+
+    func refreshAfterPreview() async {
+        guard !isBusy else { return }
         isBusy = true
         defer { isBusy = false }
         await load()
@@ -106,6 +111,9 @@ import SwiftUI
             loaded = true
             error = nil
         case .failure(let failure):
+            if preparedStates == nil, !rows.isEmpty {
+                preparedStates = Dictionary(rows.map { ($0.id, $0.state) }, uniquingKeysWith: { _, latest in latest })
+            }
             rows = []
             error = failure.message
         }
@@ -263,12 +271,8 @@ struct SVNCommitView: View {
                                 .help(row.isDirectory ? "Selecting this item marks the entire directory for deletion when you commit." : "Selecting this item marks it for deletion when you commit.")
                         }
                     } else if row.state == MSvnPathConflicted {
-                        if row.isDirectory {
-                            Text("Refresh After Resolving").foregroundStyle(.secondary)
-                        } else {
-                            Button("Merge Conflict") { showDiff(row) }
-                                .disabled(draft.isBusy)
-                        }
+                        Button("Handle Conflict…") { showDiff(row) }
+                            .disabled(draft.isBusy)
                     } else if row.canOpenMergePreview {
                         Button("View Diff") { showDiff(row) }
                             .disabled(draft.isBusy)
@@ -379,25 +383,29 @@ struct SVNCommitView: View {
 
     @ViewBuilder private func rowMenu(_ row: SVNChangedPath) -> some View {
         let exists = SVNWorkingCopyDirectory.target(row.url) != nil
-        if !row.isDirectory {
-            if let preview = SVNFilePreview(change: row, in: draft.operation.folder) {
-                Button("View File Contents") { filePreview = preview }
+        if row.state == MSvnPathConflicted {
+            Button("Handle Conflict…") { showDiff(row) }
+        } else if !row.affectedByTreeConflict {
+            if !row.isDirectory {
+                if let preview = SVNFilePreview(change: row, in: draft.operation.folder) {
+                    Button("View File Contents") { filePreview = preview }
+                }
+                if row.canOpenMergePreview {
+                    Button("View Diff") { showDiff(row) }
+                }
+                Divider()
+                Button("Revert") { ask(.revert, for: row) }
+                    .disabled(!row.canUpdateFromCommit && row.state != MSvnPathAdded)
             }
-            if row.canOpenMergePreview {
-                Button(row.state == MSvnPathConflicted ? "Merge Conflict" : "View Diff") { showDiff(row) }
+            if row.canRestoreDirectory {
+                Button("Restore Directory…") { ask(.restoreDirectory, for: row) }
             }
-            Divider()
-            Button("Revert") { ask(.revert, for: row) }
-                .disabled(!row.canUpdateFromCommit && row.state != MSvnPathAdded)
-        }
-        if row.canRestoreDirectory {
-            Button("Restore Directory…") { ask(.restoreDirectory, for: row) }
-        }
-        Button("Export…") { chooseExport(for: row) }
-            .disabled(!exists && ![MSvnPathDeleted, MSvnPathMissing].contains(row.state))
-        Button("Update") { perform(.update(-1), on: row) }.disabled(!row.canUpdateFromCommit)
-        if !row.isDirectory {
-            Button("Update to Revision…") { ask(.revision, for: row) }.disabled(!row.canUpdateFromCommit)
+            Button("Export…") { chooseExport(for: row) }
+                .disabled(!exists && ![MSvnPathDeleted, MSvnPathMissing].contains(row.state))
+            Button("Update") { perform(.update(-1), on: row) }.disabled(!row.canUpdateFromCommit)
+            if !row.isDirectory {
+                Button("Update to Revision…") { ask(.revision, for: row) }.disabled(!row.canUpdateFromCommit)
+            }
         }
         Divider()
         if !row.isDirectory {
@@ -414,8 +422,10 @@ struct SVNCommitView: View {
                 NSWorkspace.shared.open(parent)
             }
         }
-        Button("Delete") { ask(.delete, for: row) }
-            .disabled(row.url.pathComponents == draft.root.pathComponents || (!exists && row.state != MSvnPathMissing))
+        if row.state != MSvnPathConflicted && !row.affectedByTreeConflict {
+            Button("Delete") { ask(.delete, for: row) }
+                .disabled(row.url.pathComponents == draft.root.pathComponents || (!exists && row.state != MSvnPathMissing))
+        }
         if !row.isDirectory {
             Button("Copy Path") {
                 NSPasteboard.general.clearContents()
@@ -465,7 +475,7 @@ struct SVNCommitView: View {
 
     private func previewRow(from paths: Set<String>) -> SVNChangedPath? {
         guard !draft.isBusy, paths.count == 1, let path = paths.first else { return nil }
-        return visibleRows.first { $0.id == path && $0.canOpenMergePreview }
+        return visibleRows.first { $0.id == path && $0.canOpenCommitPreview }
     }
 
     private func contentPreview(from paths: Set<String>) -> SVNFilePreview? {
@@ -516,6 +526,7 @@ struct SVNDiffView: View {
         }
         .padding(18)
         .frame(minWidth: 570, minHeight: 340)
+        .background(WindowFrameAnchor(role: "diff"))
         .task {
             result = await SVNWorker.run(language: language) { operation.diff(change) }
         }
@@ -575,6 +586,7 @@ struct SVNCommitUpdateView: View {
     var icon: String?
     var rows: [Row] = []
     var dismiss: (() -> Void)?
+    var reviewConflicts: (() -> Void)?
     var hasSkippedItems: Bool { rows.contains { $0.change.state == MSvnPathSkipped } }
 
     init(folder: URL, root: URL, summary: String) {
@@ -639,6 +651,9 @@ struct SVNProgressView: View {
             HStack {
                 Text("\(model.rows.count) operation entries").foregroundStyle(.secondary)
                 Spacer()
+                if let review = model.reviewConflicts {
+                    Button("Review Conflicts…", action: review)
+                }
                 Button("Done") { model.dismiss?() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.dismiss == nil)

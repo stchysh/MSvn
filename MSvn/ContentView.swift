@@ -57,6 +57,7 @@ struct ContentView: View {
         }
         .navigationTitle(MSvnWindowTitle.make(workingCopy?.lastPathComponent ?? language.text("Working Copy")))
         .focusedSceneValue(\.workingCopy, $workingCopy)
+        .background(WindowFrameAnchor(role: "workspace"))
         #else
         Text("Hello, world!")
             .padding()

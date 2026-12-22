@@ -7,7 +7,10 @@ final class SVNToolsPanel: NSPanel, NSWindowDelegate {
     var refresh: (() -> Void)?
     var isBusy: (() -> Bool)?
 
-    init(title: String) {
+    private let role: String
+
+    init(title: String, role: String) {
+        self.role = role
         super.init(contentRect: NSRect(x: 0, y: 0, width: 820, height: 540),
                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         self.title = MSvnWindowTitle.make(title)
@@ -21,6 +24,7 @@ final class SVNToolsPanel: NSPanel, NSWindowDelegate {
         await withCheckedContinuation { continuation in
             closed = continuation
             placeOperationWindow()
+            rememberFrame(as: role)
             makeKeyAndOrderFront(nil)
         }
         refresh = nil

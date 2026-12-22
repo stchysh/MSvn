@@ -93,6 +93,7 @@ final class SVNMetadataPanel: NSPanel, NSWindowDelegate {
         await withCheckedContinuation { next in
             continuation = next
             placeOperationWindow()
+            rememberFrame(as: target.mode == .properties ? "properties" : "ignore")
             makeKeyAndOrderFront(nil)
         }
         self.editor = nil

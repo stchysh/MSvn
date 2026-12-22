@@ -6,15 +6,17 @@ nonisolated struct SVNChangedPath: Identifiable, Sendable {
     let state: MSvnPathState
     let isDirectory: Bool
     var changelist: String? = nil
+    var affectedByTreeConflict = false
 
     var id: String { path }
     var canCommit: Bool {
-        [MSvnPathModified, MSvnPathAdded, MSvnPathDeleted, MSvnPathReplaced].contains(state)
+        !affectedByTreeConflict && [MSvnPathModified, MSvnPathAdded, MSvnPathDeleted, MSvnPathReplaced].contains(state)
     }
     var canSelect: Bool { canCommit || canPrepare }
-    var canPrepare: Bool { state == MSvnPathUnversioned || state == MSvnPathMissing }
+    var canPrepare: Bool { !affectedByTreeConflict && (state == MSvnPathUnversioned || state == MSvnPathMissing) }
     var canPreview: Bool { canSelect || state == MSvnPathConflicted }
     var canOpenMergePreview: Bool { !isDirectory && canPreview }
+    var canOpenCommitPreview: Bool { state == MSvnPathConflicted || canOpenMergePreview }
     func label(in language: MSvnLanguage) -> String {
         switch state {
         case MSvnPathModified: language.text("Modified")
@@ -80,10 +82,35 @@ nonisolated struct WorkingCopyOperation: Sendable {
     func changes() -> Result<[SVNChangedPath], CheckoutRequest.Failure> {
         do {
             let statuses = try SVNWorkingStatus.read(folder, recursive: true, expandingUnversioned: true)
+            var artifacts: Set<String> = []
+            var trees: Set<String> = []
+            let conflicts = statuses.filter { !$0.external && $0.change.state == MSvnPathConflicted }
+            if !conflicts.isEmpty, case .insideWorkingCopy(let root) = SVNWorkingCopyDirectory.status(of: folder) {
+                for row in conflicts {
+                    if let info = try? SVNConflict.read(URL(filePath: row.id), root: root, captureIdentities: false) {
+                        artifacts.formUnion(info.artifacts.map { $0.url.path(percentEncoded: false) })
+                        if info.tree != nil { trees.insert(row.id) }
+                    } else if row.change.isDirectory {
+                        trees.insert(row.id)
+                    }
+                }
+            }
+            func beneathTree(_ path: String) -> Bool {
+                var parent = path[...]
+                while let slash = parent.lastIndex(of: "/"), slash != parent.startIndex {
+                    parent = parent[..<slash]
+                    if trees.contains(String(parent)) { return true }
+                }
+                return false
+            }
             return .success(statuses.compactMap { status in
                 let path = status.change
-                guard !status.external, path.state != MSvnPathClean, path.state != MSvnPathIgnored else { return nil }
-                return SVNChangedPath(path: path.path, state: path.state, isDirectory: path.isDirectory, changelist: status.changelist)
+                guard !status.external, path.state != MSvnPathClean, path.state != MSvnPathIgnored,
+                      !artifacts.contains(path.path) else { return nil }
+                let recursive = path.isDirectory && [MSvnPathDeleted, MSvnPathMissing, MSvnPathReplaced].contains(path.state)
+                let affected = beneathTree(path.path) || (recursive && conflicts.contains { $0.id.hasPrefix(path.path + "/") })
+                return SVNChangedPath(path: path.path, state: path.state, isDirectory: path.isDirectory,
+                                      changelist: status.changelist, affectedByTreeConflict: affected)
             })
         } catch {
             return .failure(.init(message: error.localizedDescription))

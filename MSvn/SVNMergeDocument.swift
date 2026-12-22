@@ -91,16 +91,20 @@ nonisolated struct SVNMergeDocument: Sendable {
     }
 
     func resolve() throws {
+        try validateResolution()
+        var message = [CChar](repeating: 0, count: 2048)
+        if MSvnResolveTextConflict(url.path(percentEncoded: false), &message, message.count) != 0 {
+            throw Failure(Self.decode(message))
+        }
+    }
+
+    func validateResolution() throws {
         guard conflict != nil, let working else { throw Failure(MSvnLocalization.text("This file has no text conflicts to resolve.")) }
         guard !SVNTextComparison.containsConflictMarkers(working.text) else {
             throw Failure(MSvnLocalization.text("Clear the conflict markers before resolving the file."))
         }
         guard try Self.readFile(url) == working.bytes else {
             throw Failure(MSvnLocalization.text("Another app changed the file. Reload it and review the contents."))
-        }
-        var message = [CChar](repeating: 0, count: 2048)
-        if MSvnResolveTextConflict(url.path(percentEncoded: false), &message, message.count) != 0 {
-            throw Failure(Self.decode(message))
         }
     }
 
