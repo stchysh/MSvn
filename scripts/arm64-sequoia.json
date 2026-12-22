@@ -1,0 +1,34 @@
+{
+  "apache-serf": [
+    "1.3.10_1",
+    "cf4ac030e7bd4999160a791d4625d88780e2175ef482ce66ec3d524b6b135cb0"
+  ],
+  "apr-util": [
+    "1.6.6",
+    "f62ab082561dd6956e950bf71b4057645c27dfb2e0c2bc36335e103932a1668b"
+  ],
+  "apr": [
+    "1.7.6",
+    "58a68eee9f289319c41100b42bddbaa265366c093e0c0f83e4295c7a535d7395"
+  ],
+  "gettext": [
+    "1.0",
+    "98a116d35792ccd730360ffc8c0d8fc5799b2282b96bb7696192c573f064a331"
+  ],
+  "lz4": [
+    "1.11.1",
+    "69c0c38e660f81b36bbd165a77d7619d2b8b6b175bf670a4840aaaaddd86a520"
+  ],
+  "openssl@4": [
+    "4.1.1",
+    "5113ce59c9aa7434c1bc3fd30e0c6d8d37454e345d1dba5fbe2d0492a88fc8b9"
+  ],
+  "subversion": [
+    "1.15.0",
+    "560f093e7676d74f8f503463c870706b28ec109cb8980ce6e818306aceb55aa2"
+  ],
+  "utf8proc": [
+    "2.12.0",
+    "19202e7aa4183f5fec9335ed196fd804e36c9ac3323040752df86aaec74f8724"
+  ]
+}

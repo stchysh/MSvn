@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 
 
-BREW_PREFIXES = (Path("/opt/homebrew"), Path("/usr/local"))
+BOTTLES = Path(os.environ["TARGET_TEMP_DIR"]) / "MSvnBottles"
 CLIENT_PATH = Path("opt/subversion/lib/libsvn_client-1.0.dylib")
 
 
@@ -30,8 +30,9 @@ def collect_libraries(client):
         for install_name in dependencies(library):
             if install_name.startswith(("/System/Library/", "/usr/lib/")):
                 continue
-            dependency = Path(install_name).resolve(strict=True)
-            if not any(dependency.is_relative_to(prefix) for prefix in BREW_PREFIXES):
+            relative = install_name.replace("@@HOMEBREW_PREFIX@@/", "").replace("@@HOMEBREW_CELLAR@@/", "")
+            dependency = (BOTTLES / relative).resolve(strict=True)
+            if not dependency.is_relative_to(BOTTLES.resolve()):
                 raise ValueError(f"Unexpected dependency in {library.name}: {install_name}")
             replacements[install_name] = dependency.name
             pending.append(dependency)
@@ -59,15 +60,7 @@ def main():
     build = Path(os.environ["TARGET_BUILD_DIR"])
     runtime = build / os.environ["FRAMEWORKS_FOLDER_PATH"] / "Subversion"
     notices = build / os.environ["UNLOCALIZED_RESOURCES_FOLDER_PATH"] / "SubversionLicenses"
-    client = next((prefix / CLIENT_PATH for prefix in BREW_PREFIXES if (prefix / CLIENT_PATH).is_file()), None)
-
-    if client is None:
-        print("warning: Install Homebrew Subversion and rebuild MSvn to enable SVN checkout.")
-        for directory in (runtime, notices):
-            if directory.exists():
-                shutil.rmtree(directory)
-        return
-
+    client = (BOTTLES / CLIENT_PATH).resolve(strict=True)
     libraries = collect_libraries(client)
     identity = os.environ.get("EXPANDED_CODE_SIGN_IDENTITY") or "-"
     with tempfile.TemporaryDirectory(dir=os.environ["TARGET_TEMP_DIR"]) as directory:

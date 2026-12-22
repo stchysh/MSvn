@@ -20,12 +20,16 @@ for bundle in "$app" "$extension"; do
     runtime="$bundle/Contents/Frameworks/Subversion"
     test -f "$runtime/libsvn_client-1.0.dylib"
     test -d "$bundle/Contents/Resources/SubversionLicenses"
-    for library in "$runtime"/*.dylib; do
-        lipo -verify_arch arm64 "$library"
+    test "$(plutil -extract LSMinimumSystemVersion raw "$bundle/Contents/Info.plist")" = "15.0"
+    for binary in "$bundle/Contents/MacOS/"* "$runtime"/*.dylib; do
+        lipo -verify_arch arm64 "$binary"
+        minimum=$(otool -arch arm64 -l "$binary" | awk '$1 == "minos" {print $2}')
+        if [[ "$minimum" != 15.0 ]]; then
+            echo "Expected macOS 15.0 deployment target for $binary, found $minimum" >&2
+            exit 1
+        fi
     done
 done
-lipo -verify_arch arm64 "$app/Contents/MacOS/MSvn"
-lipo -verify_arch arm64 "$extension/Contents/MacOS/MSvnFinder"
 codesign --verify --deep --strict "$app"
 
 archive="MSvn-macOS-arm64-${commit:0:7}.zip"

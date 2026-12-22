@@ -49,7 +49,7 @@ publish_package() (
         --prerelease --latest=false --notes-file - <<NOTES
 Development build for commit [\`${commit:0:7}\`](https://github.com/$GH_REPO/commit/$commit).
 
-Requires Apple silicon and macOS 27.2 or later. The ZIP includes MSvn and its Finder extension. The app uses ad hoc signing for testing.
+Requires Apple silicon and macOS 15.0 or later. The ZIP includes MSvn and its Finder extension. The app uses ad hoc signing for testing.
 
 Use the accompanying SHA-256 file to verify the ZIP download.
 NOTES

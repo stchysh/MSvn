@@ -4,7 +4,7 @@ MSvn 是一款 macOS 图形化 SVN 客户端。可以在 Finder 右键菜单中�
 
 ## 系统要求
 
-Apple Silicon Mac，macOS 27.2 或更新版本。Finder 集成使用应用内置的扩展，可在 MSvn 的 **设置 → Finder 集成**查看启用引导。
+Apple Silicon Mac，macOS 15.0 或更新版本。Finder 集成使用应用内置的扩展，可在 MSvn 的 **设置 → Finder 集成**查看启用引导。
 
 ## 下载与构建
 
@@ -15,8 +15,9 @@ Apple Silicon Mac，macOS 27.2 或更新版本。Finder 集成使用应用内置
 使用 Xcode 27.2，在项目目录执行以下命令可在本地生成同样的包。
 
 ```sh
-brew install subversion apr
 bash scripts/package-macos.sh
 ```
+
+首次构建会从 GitHub Container Registry 下载 Homebrew 的 macOS 15（arm64_sequoia）预编译依赖，按 `scripts/arm64-sequoia.json` 校验 SHA-256，并缓存到 `~/Library/Caches/MSvn/bottles`。运行 MSvn 无需安装 Homebrew。
 
 脚本使用当前 Git 提交中的源码，默认输出到 `dist/<完整提交 SHA>/`。ZIP 内包含 `MSvn.app`、Finder 扩展和所需 SVN 运行库。仓库采用 [MIT 许可证](LICENSE)，随包分发的第三方许可位于应用与扩展各自的 `Contents/Resources/SubversionLicenses`。
